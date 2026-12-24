@@ -1,0 +1,258 @@
+{
+  "format": "relgraph.export",
+  "version": 1,
+  "exported_at": "2026-12-24T01:42:04.791237800Z",
+  "title": "示例 · 张氏一家",
+  "library": {
+    "people": [
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b0f3b53f5b",
+        "name": "张建国",
+        "aliases": [
+          "老张"
+        ],
+        "gender": "male",
+        "life_status": "living",
+        "birth_date": "1955-03-12",
+        "notes": "退休语文教师，喜欢下棋和写毛笔字。",
+        "created_at": "2026-12-24T01:42:04.790252700Z",
+        "updated_at": "2026-12-24T01:42:04.790252700Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b1ffb11c44",
+        "name": "李秀兰",
+        "aliases": [
+          "秀兰"
+        ],
+        "gender": "female",
+        "life_status": "living",
+        "birth_date": "1958-07-08",
+        "notes": "社区合唱团成员，擅长做本帮菜。",
+        "created_at": "2026-12-24T01:42:04.790387300Z",
+        "updated_at": "2026-12-24T01:42:04.790387300Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "name": "张伟",
+        "aliases": [
+          "大伟"
+        ],
+        "gender": "male",
+        "life_status": "living",
+        "birth_date": "1982-04-21",
+        "notes": "软件工程师，业余跑马拉松。",
+        "created_at": "2026-12-24T01:42:04.790421300Z",
+        "updated_at": "2026-12-24T01:42:04.790421300Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b32aa52109",
+        "name": "王芳",
+        "aliases": [],
+        "gender": "female",
+        "life_status": "living",
+        "birth_date": "1983-09-15",
+        "notes": "中学英语老师。",
+        "created_at": "2026-12-24T01:42:04.790432300Z",
+        "updated_at": "2026-12-24T01:42:04.790432300Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b4979251ab",
+        "name": "张敏",
+        "aliases": [
+          "敏敏"
+        ],
+        "gender": "female",
+        "life_status": "living",
+        "birth_date": "1986-11-02",
+        "notes": "平面设计师，现居杭州。",
+        "created_at": "2026-12-24T01:42:04.790441700Z",
+        "updated_at": "2026-12-24T01:42:04.790441700Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b5b7ab99d0",
+        "name": "陈晨",
+        "aliases": [],
+        "gender": "male",
+        "life_status": "living",
+        "birth_date": "1985-01-30",
+        "notes": "建筑摄影师。",
+        "created_at": "2026-12-24T01:42:04.790454900Z",
+        "updated_at": "2026-12-24T01:42:04.790454900Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b6e2694871",
+        "name": "张一凡",
+        "aliases": [
+          "凡凡"
+        ],
+        "gender": "male",
+        "life_status": "living",
+        "birth_date": "2010-05-16",
+        "notes": "喜欢足球和编程，梦想做游戏设计师。",
+        "created_at": "2026-12-24T01:42:04.790467Z",
+        "updated_at": "2026-12-24T01:42:04.790467Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b7a9a0ca11",
+        "name": "张思雨",
+        "aliases": [
+          "小雨"
+        ],
+        "gender": "female",
+        "life_status": "living",
+        "birth_date": "2013-08-27",
+        "notes": "喜欢画画和舞蹈，正在学钢琴。",
+        "created_at": "2026-12-24T01:42:04.790483300Z",
+        "updated_at": "2026-12-24T01:42:04.790483300Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b8f5835964",
+        "name": "陈星",
+        "aliases": [
+          "星星"
+        ],
+        "gender": "female",
+        "life_status": "living",
+        "birth_date": "2016-09-03",
+        "notes": "喜欢搭积木和讲故事，正在学游泳。",
+        "created_at": "2026-12-24T01:42:04.790500400Z",
+        "updated_at": "2026-12-24T01:42:04.790500400Z"
+      }
+    ],
+    "parent_facts": [
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77b91813c437",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b0f3b53f5b",
+        "child": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790528300Z",
+        "updated_at": "2026-12-24T01:42:04.790528300Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77ba11270c3b",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b1ffb11c44",
+        "child": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790586900Z",
+        "updated_at": "2026-12-24T01:42:04.790586900Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77bb77640ae6",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b0f3b53f5b",
+        "child": "01a2a5b6-68f6-7555-a37b-77b4979251ab",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790638Z",
+        "updated_at": "2026-12-24T01:42:04.790638Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77bcad252528",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b1ffb11c44",
+        "child": "01a2a5b6-68f6-7555-a37b-77b4979251ab",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790667200Z",
+        "updated_at": "2026-12-24T01:42:04.790667200Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77bdee221e25",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "child": "01a2a5b6-68f6-7555-a37b-77b6e2694871",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790699900Z",
+        "updated_at": "2026-12-24T01:42:04.790699900Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77be3111f533",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b32aa52109",
+        "child": "01a2a5b6-68f6-7555-a37b-77b6e2694871",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790743500Z",
+        "updated_at": "2026-12-24T01:42:04.790743500Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77bf8710f4c1",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "child": "01a2a5b6-68f6-7555-a37b-77b7a9a0ca11",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790786700Z",
+        "updated_at": "2026-12-24T01:42:04.790786700Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77c0d79292a8",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b32aa52109",
+        "child": "01a2a5b6-68f6-7555-a37b-77b7a9a0ca11",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790833200Z",
+        "updated_at": "2026-12-24T01:42:04.790833200Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77c1f0a0d7f2",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b4979251ab",
+        "child": "01a2a5b6-68f6-7555-a37b-77b8f5835964",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790884500Z",
+        "updated_at": "2026-12-24T01:42:04.790884500Z"
+      },
+      {
+        "id": "01a2a5b6-68f6-7555-a37b-77c2abc114c0",
+        "parent": "01a2a5b6-68f6-7555-a37b-77b5b7ab99d0",
+        "child": "01a2a5b6-68f6-7555-a37b-77b8f5835964",
+        "nature": "biological",
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.790939700Z",
+        "updated_at": "2026-12-24T01:42:04.790939700Z"
+      }
+    ],
+    "partner_facts": [
+      {
+        "id": "01a2a5b6-68f7-708e-af32-8ea575993ed1",
+        "a": "01a2a5b6-68f6-7555-a37b-77b0f3b53f5b",
+        "b": "01a2a5b6-68f6-7555-a37b-77b1ffb11c44",
+        "nature": "marriage",
+        "status": "ongoing",
+        "period": {
+          "start": "1979-01"
+        },
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.791001800Z",
+        "updated_at": "2026-12-24T01:42:04.791001800Z"
+      },
+      {
+        "id": "01a2a5b6-68f7-708e-af32-8ea611128130",
+        "a": "01a2a5b6-68f6-7555-a37b-77b2f38bfc4b",
+        "b": "01a2a5b6-68f6-7555-a37b-77b32aa52109",
+        "nature": "marriage",
+        "status": "ongoing",
+        "period": {
+          "start": "2008-10"
+        },
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.791086900Z",
+        "updated_at": "2026-12-24T01:42:04.791086900Z"
+      },
+      {
+        "id": "01a2a5b6-68f7-708e-af32-8ea7a6764bc2",
+        "a": "01a2a5b6-68f6-7555-a37b-77b4979251ab",
+        "b": "01a2a5b6-68f6-7555-a37b-77b5b7ab99d0",
+        "nature": "marriage",
+        "status": "ongoing",
+        "period": {
+          "start": "2012-05"
+        },
+        "note": "",
+        "created_at": "2026-12-24T01:42:04.791163300Z",
+        "updated_at": "2026-12-24T01:42:04.791163300Z"
+      }
+    ],
+    "relation_facts": [],
+    "pins": []
+  }
+}

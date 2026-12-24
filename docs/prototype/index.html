@@ -1,0 +1,1103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1600, initial-scale=1">
+  <title>RelGraph 主界面原型</title>
+  <style>
+    :root {
+      --ink: #1d2b26;
+      --ink-soft: #46534e;
+      --muted: #7a857f;
+      --faint: #9aa39d;
+      --line: #e5e0d6;
+      --line-soft: #ede9e1;
+      --paper: #f7f5ef;
+      --panel: #fbfaf7;
+      --card: #fffdf9;
+      --primary: #1f5b4f;
+      --primary-strong: #164b40;
+      --primary-soft: #e9f2ee;
+      --primary-line: #c6dcd2;
+      --clay: #b77a5f;
+      --violet: #6b70a5;
+      --amber: #a98042;
+      --parent-edge: #738b82;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 1600px;
+      height: 1000px;
+      overflow: hidden;
+      background: #f1eee7;
+      color: var(--ink);
+      font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    button { font: inherit; color: inherit; }
+
+    .artboard {
+      width: 1600px;
+      height: 1000px;
+      display: grid;
+      grid-template-rows: 66px minmax(0, 1fr) 30px;
+      background: var(--paper);
+      overflow: hidden;
+    }
+
+    /* ── Top bar ─────────────────────────────────────────────── */
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 22px;
+      background: #fbfaf6;
+      border-bottom: 1px solid var(--line);
+      position: relative;
+      z-index: 6;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-right: 4px;
+      user-select: none;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(150deg, #28695b, #164c41);
+      box-shadow: 0 4px 12px rgba(31, 91, 79, .24), inset 0 1px 0 rgba(255, 255, 255, .18);
+    }
+    .brand-name {
+      font-size: 19px;
+      line-height: 1;
+      font-weight: 700;
+      letter-spacing: .15px;
+      color: #1d2b26;
+    }
+    .brand-name span { color: var(--primary); }
+
+    .library-btn {
+      height: 42px;
+      padding: 0 11px 0 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      border: 1px solid #ddd8ce;
+      border-radius: 11px;
+      background: #fffdf9;
+      box-shadow: 0 1px 2px rgba(50, 43, 28, .03);
+    }
+    .library-btn .folder {
+      width: 26px;
+      height: 26px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: #eef3ef;
+      color: #3d6f61;
+    }
+    .library-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+    .library-label { font-size: 10px; line-height: 1.1; color: var(--faint); letter-spacing: .04em; }
+    .library-name { font-size: 13px; line-height: 1.2; font-weight: 600; color: #2a3832; }
+    .library-btn .chevron { color: #929b95; margin-left: 3px; }
+
+    .search {
+      height: 38px;
+      flex: 1;
+      max-width: 590px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-left: 8px;
+      padding: 0 12px;
+      border: 1px solid #e3ded4;
+      border-radius: 11px;
+      background: #f4f2ec;
+      color: #808a84;
+      font-size: 12.5px;
+    }
+    .search .placeholder { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .search kbd {
+      font-family: "Segoe UI", sans-serif;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #88928b;
+      padding: 3px 7px;
+      border: 1px solid #ddd8cd;
+      border-radius: 6px;
+      background: #fbfaf7;
+      box-shadow: 0 1px 0 #ded9ce;
+      letter-spacing: .02em;
+    }
+    .top-actions { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+    .btn {
+      height: 38px;
+      padding: 0 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .btn-secondary { background: #fffdf9; border-color: #ddd7cc; color: #2c3a34; box-shadow: 0 1px 2px rgba(50, 43, 28, .03); }
+    .btn-primary { background: var(--primary); color: #fff; box-shadow: 0 5px 12px rgba(31, 91, 79, .20), inset 0 1px 0 rgba(255, 255, 255, .15); }
+    .btn .plus { opacity: .92; }
+
+    /* ── Workspace shell ─────────────────────────────────────── */
+    .workspace {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 272px minmax(0, 1fr) 352px;
+    }
+
+    /* ── Left panel ──────────────────────────────────────────── */
+    .people-panel {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 21px 16px 13px 18px;
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+      position: relative;
+      z-index: 4;
+    }
+    .panel-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px 0 6px;
+      min-height: 32px;
+    }
+    .panel-heading h1 {
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 17px;
+      line-height: 1;
+      font-weight: 700;
+      letter-spacing: .02em;
+    }
+    .count-pill {
+      display: inline-grid;
+      place-items: center;
+      min-width: 25px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 7px;
+      background: #efede7;
+      color: #69756f;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+    .icon-button {
+      width: 31px;
+      height: 31px;
+      display: inline-grid;
+      place-items: center;
+      border: 1px solid #ded9ce;
+      border-radius: 9px;
+      background: #fffdf9;
+      color: #55645d;
+      box-shadow: 0 1px 2px rgba(50, 43, 28, .03);
+    }
+    .filters {
+      margin-top: 15px;
+      padding: 13px 12px 13px;
+      border: 1px solid #ebe6dd;
+      border-radius: 14px;
+      background: #f4f2ec;
+    }
+    .filters-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #5e6a63;
+      letter-spacing: .02em;
+    }
+    .filters-head .reset { color: #84938a; font-size: 10.5px; font-weight: 500; }
+    .filter-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      row-gap: 9px;
+      column-gap: 4px;
+    }
+    .filter-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 19px;
+      font-size: 12px;
+      color: #3d4a44;
+    }
+    .checkbox {
+      width: 15px;
+      height: 15px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 4px;
+      background: var(--primary);
+      color: #fff;
+      box-shadow: inset 0 0 0 1px rgba(12, 58, 48, .12);
+    }
+    .swatch { width: 14px; height: 0; flex: none; border-top: 2px solid currentColor; border-radius: 2px; }
+    .swatch-parent { color: var(--parent-edge); }
+    .swatch-partner { color: var(--clay); }
+    .swatch-kin { color: #8d7254; }
+    .swatch-social { color: var(--amber); border-top-style: dashed; }
+    .swatch-work { color: var(--violet); border-top-style: dashed; }
+    .swatch-other { color: #91889a; border-top-style: dashed; }
+    .people-divider { height: 1px; margin: 14px 2px 10px; background: #ebe6dd; }
+    .people-caption {
+      display: flex;
+      justify-content: space-between;
+      padding: 0 8px 5px;
+      font-size: 10.5px;
+      color: #9ba39e;
+      letter-spacing: .03em;
+    }
+    .people-list { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow: hidden; }
+    .person {
+      height: 46px;
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 11px;
+      text-align: left;
+    }
+    .person.selected {
+      background: #eaf3ef;
+      border-color: #c9dfd6;
+      box-shadow: inset 3px 0 0 var(--primary);
+    }
+    .avatar {
+      width: 31px;
+      height: 31px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: .02em;
+    }
+    .av-sage { background: #e4ede7; color: #356b59; }
+    .av-clay { background: #f2e6dc; color: #94654d; }
+    .av-sand { background: #f0eadd; color: #8a7248; }
+    .av-lilac { background: #ebe8f0; color: #6a6285; }
+    .av-blue { background: #e6edf0; color: #516d7c; }
+    .av-stone { background: #ecebe6; color: #6e736a; }
+    .person.selected .avatar { background: var(--primary); color: #fff; }
+    .person-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+    .person-name { font-size: 13px; line-height: 1.25; font-weight: 600; color: #2b3933; white-space: nowrap; }
+    .person.selected .person-name { color: #144c3f; }
+    .person-meta { font-size: 10.5px; line-height: 1.25; color: #8d9690; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .person.selected .person-meta { color: #5f7d72; }
+    .person .row-dot {
+      width: 5px;
+      height: 5px;
+      flex: none;
+      border-radius: 50%;
+      background: #b8c2bc;
+      opacity: .55;
+    }
+    .person.selected .row-dot { background: var(--primary); opacity: .85; }
+    .people-foot {
+      margin-top: auto;
+      padding: 10px 7px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: #9ba39d;
+      font-size: 10.5px;
+      letter-spacing: .01em;
+    }
+
+    /* ── Graph panel ─────────────────────────────────────────── */
+    .graph-panel {
+      position: relative;
+      min-width: 0;
+      overflow: hidden;
+      background-color: #f5f3ed;
+      background-image:
+        radial-gradient(circle at 1px 1px, rgba(150, 145, 132, .38) 1px, transparent 1.15px),
+        radial-gradient(ellipse at 52% 42%, rgba(255, 253, 247, .88) 0%, rgba(255, 253, 247, 0) 62%);
+      background-size: 24px 24px, 100% 100%;
+    }
+    .graph-panel::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(ellipse at 50% 46%, transparent 50%, rgba(215, 207, 191, .20) 100%);
+      z-index: 0;
+    }
+    .graph-toolbar {
+      position: absolute;
+      z-index: 3;
+      top: 16px;
+      left: 18px;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 4px 6px;
+      border: 1px solid #e0dacf;
+      border-radius: 13px;
+      background: rgba(255, 253, 249, .96);
+      box-shadow: 0 8px 24px rgba(55, 47, 29, .08), 0 1px 2px rgba(55, 47, 29, .04);
+    }
+    .layout-switch {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 34px;
+      padding: 3px;
+      border-radius: 9px;
+      background: #f1efe8;
+    }
+    .layout-option {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #849089;
+      white-space: nowrap;
+    }
+    .layout-option.active {
+      color: var(--primary);
+      background: #fffefb;
+      box-shadow: 0 1px 3px rgba(45, 40, 28, .12), 0 0 0 1px rgba(60, 52, 36, .04);
+    }
+    .toolbar-sep { width: 1px; height: 21px; margin: 0 6px; background: #e6e0d5; flex: none; }
+    .zoom-readout {
+      width: 40px;
+      text-align: center;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #4d5a54;
+      font-variant-numeric: tabular-nums;
+    }
+    .tool-button {
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #58665f;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tool-button.icon-only { width: 32px; padding: 0; }
+    .tool-button .tool-label { margin-left: 1px; }
+    .graph-svg {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+    .graph-legend {
+      position: absolute;
+      z-index: 3;
+      left: 18px;
+      bottom: 16px;
+      height: 34px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 13px;
+      border: 1px solid #e2dcd1;
+      border-radius: 10px;
+      background: rgba(255, 253, 249, .92);
+      box-shadow: 0 3px 12px rgba(55, 47, 29, .05);
+      font-size: 10.5px;
+      color: #66736c;
+      white-space: nowrap;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-swatch { width: 22px; height: 10px; flex: none; overflow: visible; }
+    .legend-sep { width: 1px; height: 15px; background: #e5e0d5; }
+    .legend-hint { display: inline-flex; align-items: center; gap: 6px; color: #8d9690; }
+
+    /* SVG graph */
+    .edge { fill: none; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+    .node-name { font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13.5px; font-weight: 600; fill: #2b3933; text-anchor: middle; letter-spacing: .02em; }
+    .node-meta { font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 10.5px; font-weight: 400; fill: #8a948e; text-anchor: middle; font-variant-numeric: tabular-nums; }
+    .node-initial { font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 18px; font-weight: 700; text-anchor: middle; fill: #2e6153; letter-spacing: 0; }
+    .node.selected .node-initial { fill: #fff; }
+    .node.selected .node-name { fill: #12483c; font-size: 14.5px; font-weight: 700; }
+    .node.selected .node-meta { fill: #5c786e; }
+    .node.neighbor .node-initial { fill: #2c5b4d; }
+    .node.dim { opacity: .32; }
+    .edge-label-text { font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 10.5px; font-weight: 600; text-anchor: middle; dominant-baseline: central; letter-spacing: .02em; }
+    .edge-label-bg { fill: rgba(255, 253, 248, .95); stroke-width: 1; }
+    .graph-caption {
+      position: absolute;
+      z-index: 3;
+      top: 23px;
+      right: 20px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 10.5px;
+      color: #929b95;
+      letter-spacing: .02em;
+    }
+    .graph-caption .dot { width: 5px; height: 5px; border-radius: 50%; background: #a8b3ac; }
+
+    /* ── Right panel ─────────────────────────────────────────── */
+    .detail-panel {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 21px 22px 15px;
+      background: #fbfaf7;
+      border-left: 1px solid var(--line);
+      position: relative;
+      z-index: 4;
+    }
+    .detail-head {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #5a6761;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: .06em;
+    }
+    .detail-head .more { color: #98a19b; display: inline-flex; align-items: center; gap: 1px; }
+    .profile { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+    .profile-avatar {
+      width: 61px;
+      height: 61px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 20px;
+      background:
+        radial-gradient(circle at 30% 24%, rgba(255, 255, 255, .82), transparent 50%),
+        linear-gradient(145deg, #dfece6, #c9dfd5);
+      border: 1px solid #b9d3c8;
+      color: #1c5a4b;
+      font-size: 23px;
+      font-weight: 700;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 5px 14px rgba(46, 93, 76, .08);
+    }
+    .profile-copy { min-width: 0; flex: 1; }
+    .profile-name { font-size: 25px; line-height: 1.08; font-weight: 700; letter-spacing: .03em; color: #1e2d27; }
+    .profile-alias { margin-top: 3px; font-size: 11.5px; color: #8a948d; }
+    .profile-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .tag {
+      height: 21px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px;
+      border-radius: 6px;
+      background: #f0eee8;
+      color: #616c66;
+      font-size: 10.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .tag.living { background: #e8f2ec; color: #28614f; font-weight: 600; }
+    .tag.living .living-dot { width: 5px; height: 5px; border-radius: 50%; background: #3c8a6d; }
+    .profile-actions { display: flex; gap: 8px; margin-top: 14px; }
+    .profile-actions .btn { height: 38px; flex: 1; }
+    .profile-actions .btn-secondary { background: #f8f6f1; border-color: #dfd9ce; color: #3f4d47; box-shadow: none; }
+    .detail-rule { height: 1px; margin-top: 18px; background: var(--line-soft); }
+    .detail-section { margin-top: 17px; }
+    .section-title {
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 23px;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: .02em;
+      color: #2b3933;
+    }
+    .section-count {
+      display: inline-grid;
+      place-items: center;
+      min-width: 20px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: #f0eee8;
+      color: #7d8881;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+    .rel-list { margin-top: 6px; display: flex; flex-direction: column; }
+    .rel-row {
+      height: 35px;
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr) auto 13px;
+      align-items: center;
+      column-gap: 5px;
+      border-bottom: 1px solid #f0ece5;
+      font-size: 12.5px;
+    }
+    .rel-row:last-child { border-bottom: 0; }
+    .rel-kind { color: #89938d; font-size: 11.5px; }
+    .rel-person { color: #2b3933; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rel-nature, .rel-side {
+      height: 19px;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 6px;
+      border-radius: 5px;
+      background: #f3f0ea;
+      color: #808982;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .rel-nature { background: #f0f3f1; color: #6c7f76; }
+    .rel-nature.derived { background: #f4eee2; color: #8d7043; }
+    .rel-side.dim { background: transparent; color: #9aa39d; padding: 0 1px; font-size: 10px; }
+    .rel-row .chev { color: #b0b8b2; display: inline-flex; }
+    .derived-note {
+      margin: 7px 0 0;
+      display: flex;
+      gap: 5px;
+      align-items: flex-start;
+      font-size: 10.5px;
+      line-height: 1.55;
+      color: #8d9690;
+    }
+    .derived-note svg { flex: none; margin-top: 1px; color: #a38c67; }
+    .notes-text {
+      margin: 7px 0 0;
+      font-size: 12px;
+      line-height: 1.65;
+      color: #68746e;
+    }
+    .detail-footer {
+      margin-top: auto;
+      min-height: 31px;
+      padding-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid var(--line-soft);
+    }
+    .danger-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: #9b6357;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .edited-note { color: #a0a7a1; font-size: 10.5px; }
+
+    /* ── Status bar ──────────────────────────────────────────── */
+    .statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      background: #efede7;
+      border-top: 1px solid #ded8cd;
+      color: #6e7973;
+      font-size: 11px;
+      position: relative;
+      z-index: 6;
+    }
+    .status-group { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+    .status-saved { color: #2e6957; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+    .status-dot { width: 3px; height: 3px; border-radius: 50%; background: #b3b9b3; }
+    .status-lock { display: inline-flex; align-items: center; gap: 5px; color: #7d8781; }
+  </style>
+</head>
+<body>
+  <div class="artboard">
+    <header class="topbar">
+      <div class="brand" aria-label="RelGraph">
+        <div class="brand-mark">
+          <svg width="25" height="25" viewBox="0 0 25 25" fill="none" aria-hidden="true">
+            <path d="M7.2 17.4L12.4 7.7M12.5 7.8L18 16.1" stroke="#F9FBF8" stroke-width="1.5" stroke-linecap="round" opacity=".75"/>
+            <circle cx="12.5" cy="6.7" r="2.9" fill="#FFFDF8"/>
+            <circle cx="6" cy="18.2" r="2.8" fill="#F0C89E"/>
+            <circle cx="19" cy="17" r="2.6" fill="#B9E0D2"/>
+          </svg>
+        </div>
+        <div class="brand-name">Rel<span>Graph</span></div>
+      </div>
+
+      <button class="library-btn" type="button" aria-label="切换资料库">
+        <span class="folder">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M1.8 4.3c0-.7.5-1.2 1.2-1.2h3l1.3 1.5h5.7c.7 0 1.2.5 1.2 1.2v5.9c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2V4.3Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="library-copy">
+          <span class="library-label">当前资料库</span>
+          <span class="library-name">我的家族</span>
+        </span>
+        <svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="m3 4.6 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+
+      <div class="search" role="search" aria-label="搜索人物">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7.1" cy="7.1" r="4.5" stroke="currentColor" stroke-width="1.4"/>
+          <path d="m10.6 10.6 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <span class="placeholder">搜索姓名或别名，定位一个人…</span>
+        <kbd>Ctrl F</kbd>
+      </div>
+
+      <div class="top-actions">
+        <button class="btn btn-secondary" type="button">
+          <svg class="plus" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.7v8.6M2.7 7h8.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          新增人物
+        </button>
+        <button class="btn btn-primary" type="button">
+          <svg class="plus" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.7v8.6M2.7 7h8.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          新增关系
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="people-panel" aria-label="人物列表">
+        <div class="panel-heading">
+          <h1>人物 <span class="count-pill">12</span></h1>
+          <button class="icon-button" type="button" aria-label="新增人物">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.6v8.8M2.6 7h8.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+
+        <div class="filters" aria-label="显示的关系类别">
+          <div class="filters-head">
+            <span>显示关系</span>
+            <span class="reset">全部显示</span>
+          </div>
+          <div class="filter-grid">
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-parent"></span>亲子</div>
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-partner"></span>伴侣</div>
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-kin"></span>亲属</div>
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-social"></span>社交</div>
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-work"></span>工作</div>
+            <div class="filter-item"><span class="checkbox"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="m2 5.2 1.9 1.9L8 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="swatch swatch-other"></span>其他</div>
+          </div>
+        </div>
+
+        <div class="people-divider"></div>
+        <div class="people-caption"><span>全部人物</span><span>12 位</span></div>
+
+        <div class="people-list">
+          <div class="person selected"><span class="avatar av-sage">三</span><span class="person-copy"><span class="person-name">张三</span><span class="person-meta">1987 年生 · 男</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-clay">四</span><span class="person-copy"><span class="person-name">李四</span><span class="person-meta">1985 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-stone">国</span><span class="person-copy"><span class="person-name">张建国</span><span class="person-meta">1955–2020</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-lilac">兰</span><span class="person-copy"><span class="person-name">王秀兰</span><span class="person-meta">1958 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-blue">明</span><span class="person-copy"><span class="person-name">张小明</span><span class="person-meta">2012 年生 · 男</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-sand">雨</span><span class="person-copy"><span class="person-name">张小雨</span><span class="person-meta">2016 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-clay">红</span><span class="person-copy"><span class="person-name">张小红</span><span class="person-meta">1990 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-lilac">强</span><span class="person-copy"><span class="person-name">李国强</span><span class="person-meta">1957 年生 · 男</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-sage">敏</span><span class="person-copy"><span class="person-name">赵敏</span><span class="person-meta">1960 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-blue">远</span><span class="person-copy"><span class="person-name">陈明远</span><span class="person-meta">1978 年生 · 男</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-sand">芳</span><span class="person-copy"><span class="person-name">王芳</span><span class="person-meta">1986 年生 · 女</span></span><span class="row-dot"></span></div>
+          <div class="person"><span class="avatar av-stone">明</span><span class="person-copy"><span class="person-name">刘明</span><span class="person-meta">1986 年生 · 男</span></span><span class="row-dot"></span></div>
+        </div>
+
+        <div class="people-foot"><span>共 12 位人物</span><span>仅在本机</span></div>
+      </aside>
+
+      <section class="graph-panel" aria-label="关系图谱">
+        <div class="graph-toolbar" aria-label="图谱工具">
+          <div class="layout-switch">
+            <div class="layout-option active">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="5" y="1.5" width="4" height="3" rx="1" stroke="currentColor" stroke-width="1.15"/><rect x="1.5" y="9.5" width="4" height="3" rx="1" stroke="currentColor" stroke-width="1.15"/><rect x="8.5" y="9.5" width="4" height="3" rx="1" stroke="currentColor" stroke-width="1.15"/><path d="M7 4.5V7M3.5 9.5V7h7v2.5" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              家族层级
+            </div>
+            <div class="layout-option">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="3" cy="3" r="1.5" stroke="currentColor" stroke-width="1.15"/><circle cx="11" cy="4" r="1.5" stroke="currentColor" stroke-width="1.15"/><circle cx="7" cy="11" r="1.5" stroke="currentColor" stroke-width="1.15"/><path d="m4.3 3.7 5.2.4M3.7 4.4l2.6 5.2M10.3 5.3 7.8 9.8" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>
+              自由关系
+            </div>
+          </div>
+          <span class="toolbar-sep"></span>
+          <button class="tool-button icon-only" type="button" aria-label="缩小">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <span class="zoom-readout">100%</span>
+          <button class="tool-button icon-only" type="button" aria-label="放大">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <span class="toolbar-sep"></span>
+          <button class="tool-button" type="button">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.5 5V2.7h2.4M11.5 5V2.7H9.1M2.5 9v2.3h2.4M11.5 9v2.3H9.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="tool-label">适配</span>
+          </button>
+          <button class="tool-button" type="button">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M11.3 5.3A4.7 4.7 0 0 0 3.4 3.9L2.4 5.1M2.7 8.7a4.7 4.7 0 0 0 7.9 1.4l1-1.2M2.4 2.7v2.4h2.4M11.6 11.3V8.9H9.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="tool-label">重新布局</span>
+          </button>
+        </div>
+
+        <div class="graph-caption"><span>已记录的关系</span><span class="dot"></span><span>选中后高亮邻居</span></div>
+
+        <svg class="graph-svg" id="graph" viewBox="0 0 976 904" preserveAspectRatio="xMidYMid meet" role="img" aria-label="张三为中心的家族与关系图谱示意图">
+          <defs>
+            <marker id="arrow-parent-active" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+              <path d="M1.2 1.2 6.8 4 1.2 6.8" fill="none" stroke="#1f5b4f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+            <marker id="arrow-parent-dim" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+              <path d="M1.2 1.2 6.8 4 1.2 6.8" fill="none" stroke="#758a82" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+            <marker id="arrow-work-active" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+              <path d="M1.2 1.2 6.8 4 1.2 6.8" fill="none" stroke="#6b70a5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+            <marker id="arrow-work-dim" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+              <path d="M1.2 1.2 6.8 4 1.2 6.8" fill="none" stroke="#6b70a5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+          </defs>
+          <g id="edge-layer"></g>
+          <g id="label-layer"></g>
+          <g id="node-layer"></g>
+        </svg>
+
+        <div class="graph-legend" aria-label="图例">
+          <span class="legend-item">
+            <svg class="legend-swatch" viewBox="0 0 22 10" fill="none"><path d="M1 5h17" stroke="#4d8574" stroke-width="1.5" stroke-linecap="round"/><path d="m15.5 2 3 3-3 3" stroke="#4d8574" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            亲子
+          </span>
+          <span class="legend-item">
+            <svg class="legend-swatch" viewBox="0 0 22 10" fill="none"><path d="M1 3.4h20M1 6.6h20" stroke="#b77a5f" stroke-width="1.3" stroke-linecap="round"/></svg>
+            伴侣
+          </span>
+          <span class="legend-item">
+            <svg class="legend-swatch" viewBox="0 0 22 10" fill="none"><path d="M1 5h20" stroke="#747b9f" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="4 4"/></svg>
+            其他关系
+          </span>
+          <span class="legend-sep"></span>
+          <span class="legend-hint">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M5 2.5h7.5V10M2.5 11.5 11.9 2.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 7.7v3.8h3.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            拖动画布平移 · 滚轮缩放 · 拖动节点固定
+          </span>
+        </div>
+      </section>
+
+      <aside class="detail-panel" aria-label="人物详情">
+        <div class="detail-head">
+          <span>人物详情</span>
+          <span class="more" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 18 18" fill="none"><circle cx="3.5" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="14.5" cy="9" r="1.2" fill="currentColor"/></svg>
+          </span>
+        </div>
+
+        <div class="profile">
+          <div class="profile-avatar">三</div>
+          <div class="profile-copy">
+            <div class="profile-name">张三</div>
+            <div class="profile-alias">别名：三儿</div>
+            <div class="profile-tags">
+              <span class="tag">男</span>
+              <span class="tag">1987 年生</span>
+              <span class="tag living"><span class="living-dot"></span>在世</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="profile-actions">
+          <button class="btn btn-secondary" type="button">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="m9.2 2.1 2.7 2.7M2.3 11.7l.6-2.7 6.2-6.2a.8.8 0 0 1 1.1 0l1 .9a.8.8 0 0 1 0 1.1l-6.2 6.2-2.7.7Z" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            编辑资料
+          </button>
+          <button class="btn btn-primary" type="button">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.6v8.8M2.6 7h8.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            添加关系
+          </button>
+        </div>
+
+        <div class="detail-rule"></div>
+
+        <section class="detail-section">
+          <h2 class="section-title">家庭关系 <span class="section-count">6</span></h2>
+          <div class="rel-list">
+            <div class="rel-row"><span class="rel-kind">父亲</span><span class="rel-person">张建国</span><span class="rel-nature">生物</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">母亲</span><span class="rel-person">王秀兰</span><span class="rel-nature">生物</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">伴侣</span><span class="rel-person">李四</span><span class="rel-nature">婚姻</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">儿子</span><span class="rel-person">张小明</span><span class="rel-side dim">生物</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">女儿</span><span class="rel-person">张小雨</span><span class="rel-side dim">生物</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">姐妹</span><span class="rel-person">张小红</span><span class="rel-nature derived">推导</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+          </div>
+          <p class="derived-note">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="4.8" stroke="currentColor" stroke-width="1.15"/><path d="M6 5.2v3M6 3.45v.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+            <span>“姐妹”由共同父母推导，不会另存为一条关系。</span>
+          </p>
+        </section>
+
+        <section class="detail-section">
+          <h2 class="section-title">其他关系 <span class="section-count">2</span></h2>
+          <div class="rel-list">
+            <div class="rel-row"><span class="rel-kind">导师</span><span class="rel-person">陈明远</span><span class="rel-side dim">对方 → 张三</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+            <div class="rel-row"><span class="rel-kind">同事</span><span class="rel-person">刘明</span><span class="rel-side dim">无向</span><span class="chev"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="m4.3 2.6 3.3 3.4-3.3 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+          </div>
+        </section>
+
+        <section class="detail-section">
+          <h2 class="section-title">备注</h2>
+          <p class="notes-text">建筑师，现居杭州。喜欢整理家族旧照片，正在补全外祖父母一支的信息。</p>
+        </section>
+
+        <div class="detail-footer">
+          <span class="danger-link">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.2 3.3h7.6M4.5 3.3V2.1h3v1.2M3.2 3.3l.5 6.4h5l.5-6.4M5 5.2v2.8M7 5.2v2.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            删除人物…
+          </span>
+          <span class="edited-note">最近修改：刚刚</span>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <div class="status-group">
+        <span class="status-saved">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="#2e6957"/><path d="m3.6 6.1 1.6 1.6 3.2-3.4" stroke="#f7f5ef" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          已保存
+        </span>
+        <span class="status-dot"></span>
+        <span>家族层级</span>
+        <span class="status-dot"></span>
+        <span>显示 12 / 12 人</span>
+        <span class="status-dot"></span>
+        <span>16 / 16 条关系</span>
+      </div>
+      <div class="status-group">
+        <span class="status-lock">
+          <svg width="10" height="11" viewBox="0 0 10 11" fill="none" aria-hidden="true"><rect x="1.4" y="4.6" width="7.2" height="5" rx="1.3" stroke="currentColor" stroke-width="1.1"/><path d="M3.1 4.5V3.3a1.9 1.9 0 0 1 3.8 0v1.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
+          本机资料库 · 离线可用
+        </span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const NS = 'http://www.w3.org/2000/svg';
+      const W = 976;
+      const H = 904;
+
+      const people = {
+        zg:  { name: '张建国', initial: '国', meta: '1955–2020', x: 180, y: 175 },
+        wxl: { name: '王秀兰', initial: '兰', meta: '1958 年生 · 女', x: 335, y: 175 },
+        lgq: { name: '李国强', initial: '强', meta: '1957 年生 · 男', x: 665, y: 175 },
+        zm:  { name: '赵敏', initial: '敏', meta: '1960 年生 · 女', x: 820, y: 175 },
+        zxs: { name: '张小红', initial: '红', meta: '1990 年生 · 女', x: 235, y: 425 },
+        zs:  { name: '张三', initial: '三', meta: '1987 年生 · 男', x: 460, y: 420, r: 32 },
+        ls:  { name: '李四', initial: '四', meta: '1985 年生 · 女', x: 665, y: 420 },
+        zmx: { name: '张小明', initial: '明', meta: '2012 年生 · 男', x: 475, y: 675 },
+        zxy: { name: '张小雨', initial: '雨', meta: '2016 年生 · 女', x: 625, y: 675 },
+        cmy: { name: '陈明远', initial: '远', meta: '1978 年生 · 男', x: 105, y: 610 },
+        wf:  { name: '王芳', initial: '芳', meta: '1986 年生 · 女', x: 860, y: 540 },
+        lm:  { name: '刘明', initial: '明', meta: '1986 年生 · 男', x: 845, y: 765 },
+      };
+      Object.values(people).forEach(p => { p.r = p.r || 29; });
+
+      const edges = [
+        { from: 'zg',  to: 'zxs', kind: 'parent', bend: -18 },
+        { from: 'wxl', to: 'zxs', kind: 'parent', bend: -12 },
+        { from: 'zg',  to: 'zs',  kind: 'parent', bend: -28 },
+        { from: 'wxl', to: 'zs',  kind: 'parent', bend: -14 },
+        { from: 'lgq', to: 'ls',  kind: 'parent', bend: -4 },
+        { from: 'zm',  to: 'ls',  kind: 'parent', bend: 8 },
+        { from: 'zs',  to: 'zmx', kind: 'parent', bend: -8 },
+        { from: 'ls',  to: 'zmx', kind: 'parent', bend: 8 },
+        { from: 'zs',  to: 'zxy', kind: 'parent', bend: 4 },
+        { from: 'ls',  to: 'zxy', kind: 'parent', bend: 10 },
+
+        { from: 'zg',  to: 'wxl', kind: 'partner', label: null },
+        { from: 'lgq', to: 'zm',  kind: 'partner', label: null },
+        { from: 'zs',  to: 'ls',  kind: 'partner', label: '伴侣', labelDy: -21 },
+
+        { from: 'cmy', to: 'zs', kind: 'work', direction: 'directed', bend: 30, label: '导师', labelT: .50 },
+        { from: 'zs',  to: 'lm', kind: 'work', direction: 'symmetric', bend: 42, label: '同事', labelT: .50 },
+        { from: 'ls',  to: 'wf', kind: 'social', direction: 'symmetric', bend: -20, label: '好友', labelT: .50 },
+      ];
+
+      const activeId = 'zs';
+      const neighborIds = new Set(['zg', 'wxl', 'ls', 'zmx', 'zxy', 'cmy', 'lm']);
+      const isEdgeActive = e => e.from === activeId || e.to === activeId;
+
+      const edgeLayer = document.getElementById('edge-layer');
+      const labelLayer = document.getElementById('label-layer');
+      const nodeLayer = document.getElementById('node-layer');
+
+      function el(tag, attrs = {}, parent = null) {
+        const node = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+        }
+        if (parent) parent.appendChild(node);
+        return node;
+      }
+      function unit(a, b) {
+        const dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+        return { x: dx / l, y: dy / l };
+      }
+      function nearBoundary(c, toward, extra) {
+        const u = unit(c, toward);
+        return { x: c.x + u.x * (c.r + extra), y: c.y + u.y * (c.r + extra) };
+      }
+      function cubicPoint(p0, p1, p2, p3, t) {
+        const m = 1 - t;
+        return {
+          x: m*m*m*p0.x + 3*m*m*t*p1.x + 3*m*t*t*p2.x + t*t*t*p3.x,
+          y: m*m*m*p0.y + 3*m*m*t*p1.y + 3*m*t*t*p2.y + t*t*t*p3.y,
+        };
+      }
+
+      for (const e of edges) {
+        const a = people[e.from], b = people[e.to];
+        const active = isEdgeActive(e);
+
+        if (e.kind === 'partner') {
+          const p1 = nearBoundary(a, b, 5);
+          const p2 = nearBoundary(b, a, 5);
+          const u = unit(a, b);
+          const nx = -u.y, ny = u.x;
+          const group = el('g', { opacity: active ? .95 : .24 }, edgeLayer);
+          for (const off of [-2.1, 2.1]) {
+            el('path', {
+              class: 'edge',
+              d: `M${p1.x + nx*off} ${p1.y + ny*off} L${p2.x + nx*off} ${p2.y + ny*off}`,
+              stroke: '#b77a5f', 'stroke-width': 1.5
+            }, group);
+          }
+          if (e.label) {
+            const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 + (e.labelDy || -20) };
+            addPill(e.label, mid.x, mid.y, '#a56850', active, .95);
+          }
+          continue;
+        }
+
+        const gapStart = e.kind === 'parent' ? 4 : 6;
+        const gapEnd = e.direction === 'symmetric' ? 6 : 12;
+        const p0 = nearBoundary(a, b, gapStart);
+        const p3 = nearBoundary(b, a, gapEnd);
+        const u = unit(a, b);
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const nx = -u.y, ny = u.x;
+        const bend = e.bend || 0;
+        const p1 = { x: p0.x + u.x * len * .38 + nx * bend, y: p0.y + u.y * len * .38 + ny * bend };
+        const p2 = { x: p3.x - u.x * len * .38 + nx * bend, y: p3.y - u.y * len * .38 + ny * bend };
+        const d = `M${p0.x.toFixed(2)} ${p0.y.toFixed(2)} C${p1.x.toFixed(2)} ${p1.y.toFixed(2)} ${p2.x.toFixed(2)} ${p2.y.toFixed(2)} ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`;
+
+        let stroke, width, dash, marker = null, opacity;
+        if (e.kind === 'parent') {
+          stroke = active ? '#2c7464' : '#758a82';
+          width = active ? 2 : 1.55;
+          opacity = active ? .92 : .27;
+          marker = active ? 'url(#arrow-parent-active)' : 'url(#arrow-parent-dim)';
+        } else if (e.kind === 'work') {
+          stroke = '#6b70a5'; width = 1.65; dash = '5 5';
+          opacity = active ? .94 : .24;
+          if (e.direction === 'directed') marker = active ? 'url(#arrow-work-active)' : 'url(#arrow-work-dim)';
+        } else {
+          stroke = '#a98042'; width = 1.65; dash = '5 5';
+          opacity = active ? .94 : .24;
+          if (e.direction === 'directed') marker = active ? 'url(#arrow-work-active)' : 'url(#arrow-work-dim)';
+        }
+        el('path', {
+          class: 'edge', d, stroke, 'stroke-width': width, 'stroke-dasharray': dash,
+          'marker-end': marker, opacity
+        }, edgeLayer);
+
+        if (e.label) {
+          const pt = cubicPoint(p0, p1, p2, p3, e.labelT ?? .5);
+          addPill(e.label, pt.x, pt.y, e.kind === 'work' ? '#63699b' : '#98743d', active, active ? .96 : .32);
+        }
+      }
+
+      function addPill(text, x, y, color, active, opacity) {
+        const twoChars = [...text].every(ch => ch.charCodeAt(0) > 255);
+        const w = twoChars ? 42 : 50;
+        const g = el('g', { opacity, transform: `translate(${x.toFixed(2)} ${y.toFixed(2)})` }, labelLayer);
+        el('rect', {
+          class: 'edge-label-bg', x: -w / 2, y: -10.5, width: w, height: 21, rx: 10.5,
+          stroke: active ? color : '#d9d4c9'
+        }, g);
+        const t = el('text', { class: 'edge-label-text', y: '.5', fill: color }, g);
+        t.textContent = text;
+      }
+
+      const order = Object.keys(people).sort((a, b) => {
+        const rank = id => id === activeId ? 2 : (neighborIds.has(id) ? 1 : 0);
+        return rank(a) - rank(b);
+      });
+
+      for (const id of order) {
+        const p = people[id];
+        const isActive = id === activeId;
+        const isNeighbor = neighborIds.has(id);
+        const g = el('g', {
+          class: `node${isActive ? ' selected' : ''}${!isActive && isNeighbor ? ' neighbor' : ''}${!isActive && !isNeighbor ? ' dim' : ''}`,
+          transform: `translate(${p.x} ${p.y})`
+        }, nodeLayer);
+
+        if (isActive) {
+          el('circle', { r: 45, fill: 'rgba(31, 91, 79, .075)' }, g);
+          el('circle', { r: 36, fill: 'none', stroke: 'rgba(31, 91, 79, .30)', 'stroke-width': 1.15 }, g);
+        }
+        el('circle', { cy: 3.2, r: p.r, fill: isActive ? 'rgba(20, 66, 55, .17)' : 'rgba(61, 52, 35, .085)' }, g);
+        el('circle', {
+          r: p.r,
+          fill: isActive ? '#1f5b4f' : '#fffdf8',
+          stroke: isActive ? '#164b40' : (isNeighbor ? '#98b5aa' : '#cec9bd'),
+          'stroke-width': isActive ? 1.4 : 1.25
+        }, g);
+        if (isActive) {
+          const highlight = el('circle', { r: p.r - 4, fill: 'none', stroke: 'rgba(255,255,255,.11)', 'stroke-width': 1 }, g);
+        }
+        const initial = el('text', { class: 'node-initial', y: 6.5 }, g);
+        initial.textContent = p.initial;
+        const name = el('text', { class: 'node-name', y: p.r + 22 }, g);
+        name.textContent = p.name;
+        const meta = el('text', { class: 'node-meta', y: p.r + 39 }, g);
+        meta.textContent = p.meta;
+      }
+    })();
+  </script>
+</body>
+</html>

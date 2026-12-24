@@ -1,0 +1,1225 @@
+//! Headless GPUI tests: a real window-backed view, the real SurrealDB worker
+//! and real background layouts, driven through the same state transitions the
+//! click handlers use. No window is shown on the desktop.
+
+// `DirectResultExt::unwrap` is called on unit-returning `Entity::update_in`
+// closures throughout this test; Clippy's unit-argument lint is expected here.
+#![allow(clippy::unit_arg)]
+
+use super::{
+    AfterApply, FormState, LEFT_PANEL_WIDTH, Modal, PartnerNature, PersonField, ProtectedAction, RelGraphApp,
+    Selection, TOPBAR_HEIGHT,
+};
+use crate::settings::AppSettings;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    VisualTestContext, point, px, size,
+};
+use relgraph_core::{
+    Command, EdgeKind, Gender, GraphFilter, HitTarget, LayoutKind, LifeStatus, ParentInput, ParentNature,
+    PersonId, PersonInput, Point as WorldPoint, Viewport,
+};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+/// GPUI 0.3's `Entity::update` / `update_in` / `read_with` return their value
+/// directly rather than a `Result`. The test keeps the familiar `.unwrap()`
+/// style from older examples; inherent `Option::unwrap` still takes priority
+/// whenever the closure actually returns an `Option`.
+trait DirectResultExt {
+    fn unwrap(self) -> Self;
+}
+
+impl<T> DirectResultExt for T {
+    fn unwrap(self) -> Self {
+        self
+    }
+}
+
+fn draw(view: &Entity<RelGraphApp>, cx: &mut VisualTestContext) {
+    let _ = view;
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn wait_until(
+    view: &Entity<RelGraphApp>,
+    cx: &mut VisualTestContext,
+    timeout: Duration,
+    mut ready: impl FnMut(&RelGraphApp) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let is_ready = view
+            .update(cx, |app, cx| {
+                app.poll_background(cx);
+                ready(app)
+            })
+            .unwrap();
+        if is_ready {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_layout(view: &Entity<RelGraphApp>, cx: &mut VisualTestContext) -> bool {
+    wait_until(view, cx, Duration::from_secs(15), |app| {
+        app.in_flight_layout.is_none()
+    })
+}
+
+fn person_count(app: &RelGraphApp) -> usize {
+    app.library().map(|library| library.people.len()).unwrap_or(0)
+}
+
+fn create_person(
+    view: &Entity<RelGraphApp>,
+    cx: &mut VisualTestContext,
+    name: &str,
+    birth: &str,
+) -> PersonId {
+    let before = view.read_with(cx, |app, _| person_count(app)).unwrap();
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::BeginNewPerson, window, cx));
+        let Some(FormState::Person(form)) = app.form.as_mut() else {
+            panic!("new-person form was not opened");
+        };
+        form.name
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        form.aliases
+            .update(cx, |input, cx| input.set_value("小测，测试君", window, cx));
+        form.gender = Gender::Male;
+        form.life_status = LifeStatus::Living;
+        form.birth
+            .update(cx, |input, cx| input.set_value(birth, window, cx));
+        form.notes.update(cx, |input, cx| {
+            input.set_value("由界面集成测试添加。", window, cx)
+        });
+        assert!(app.form.as_ref().is_some_and(|form| form.is_dirty(cx)));
+        app.submit_form(window, cx);
+        assert!(app.form_submitting, "submit should wait for the store thread");
+    })
+    .unwrap();
+    draw(view, cx);
+    assert!(
+        wait_until(view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting && app.form.is_none() && person_count(app) == before + 1
+        }),
+        "creating {name} should finish successfully and close the form"
+    );
+    let id = view
+        .read_with(cx, |app, _| app.selected_person())
+        .expect("the new person should be selected");
+    let matches = view
+        .read_with(cx, |app, _| {
+            app.library()
+                .and_then(|library| library.person(id))
+                .is_some_and(|person| {
+                    person.name == name
+                        && person.aliases == ["小测", "测试君"]
+                        && person.birth_date.map(|date| date.to_string()).as_deref() == Some(birth)
+                        && person.notes == "由界面集成测试添加。"
+                })
+        })
+        .unwrap();
+    assert!(matches, "form fields should persist through the store");
+    assert!(
+        wait_until(view, cx, Duration::from_secs(15), |app| {
+            app.in_flight_layout.is_none()
+                && app.positions.contains_key(&id)
+                && app.positions.len() == before + 1
+        }),
+        "layout should place the new person"
+    );
+    draw(view, cx);
+    id
+}
+
+#[gpui_kit::test]
+fn app_creates_library_edits_relations_pins_filters_and_renders_each_state(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| app.library.is_none() && app.modal.is_none())
+            .unwrap()
+    );
+
+    // Welcome -> new-library modal -> created library, exactly as the toolbar
+    // button paths do it.
+    view.update_in(cx, |app, window, cx| {
+        app.open_new_library_modal(window, cx);
+        if let Some(Modal::NewLibrary { title, location, .. }) = &mut app.modal {
+            *location = temp.path().to_path_buf();
+            title.update(cx, |input, cx| input.set_value("测试家族", window, cx));
+        } else {
+            panic!("new-library modal was not opened");
+        }
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, _window, cx| {
+        app.confirm_new_library(cx);
+        assert!(app.has_pending_open());
+    })
+    .unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && !app.has_pending_open()
+        }),
+        "new library should open; last toast: {:?}",
+        view.read_with(cx, |app, _| app.toast.as_ref().map(|toast| toast.message.clone()))
+            .unwrap()
+    );
+    let (library_dir, title) = view
+        .read_with(cx, |app, _| {
+            let loaded = app.library.as_ref().unwrap();
+            (loaded.path.clone(), loaded.title.clone())
+        })
+        .unwrap();
+    assert_eq!(title, "测试家族");
+    assert!(library_dir.join("manifest.json").is_file());
+    wait_layout(&view, cx);
+    draw(&view, cx);
+
+    // Two people through the real form + worker round trip.
+    let alice = create_person(&view, cx, "张测试", "1990-05");
+    let bob = create_person(&view, cx, "王测试", "1992-11-03");
+
+    // Relation type chooser modal renders, then is dismissed.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::BeginNewRelation, window, cx));
+        assert!(matches!(app.modal, Some(Modal::RelationKind { prefer: Some(id) }) if id == bob));
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| app.close_modal(window, cx))
+        .unwrap();
+    draw(&view, cx);
+
+    // Partner form with the person-picker modal in the middle.
+    view.update_in(cx, |app, window, cx| {
+        app.quick_add_partner(alice, window, cx);
+        assert!(matches!(app.form, Some(FormState::Partner(_))));
+        app.open_picker(PersonField::PartnerB, window, cx);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::PickPerson {
+                field: PersonField::PartnerB,
+                ..
+            })
+        ));
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| {
+        app.picker_choose(bob, window, cx);
+        let Some(FormState::Partner(form)) = app.form.as_mut() else {
+            panic!("partner form should still be open after choosing a person");
+        };
+        assert_eq!(form.b, Some(bob));
+        form.nature = PartnerNature::Partnership;
+        form.start
+            .update(cx, |input, cx| input.set_value("2021-06", window, cx));
+        app.submit_form(window, cx);
+        assert!(app.form_submitting);
+    })
+    .unwrap();
+    draw(&view, cx);
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.partner_facts.len() == 1)
+        }),
+        "partner fact should be committed; form error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let partner_edge = view.read_with(cx, |app, _| app.selection).unwrap();
+    assert!(matches!(partner_edge, Selection::Edge(edge) if edge.kind == EdgeKind::Partner));
+    let partner_is_saved = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            library.partner_facts.values().next().is_some_and(|fact| {
+                ((fact.a == alice && fact.b == bob) || (fact.a == bob && fact.b == alice))
+                    && fact.nature == PartnerNature::Partnership
+                    && fact.period.start.map(|date| date.to_string()).as_deref() == Some("2021-06")
+            })
+        })
+        .unwrap();
+    assert!(
+        partner_is_saved,
+        "canonicalized partner fact should carry form values"
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Third person, then a parent fact through the picker.
+    let carol = create_person(&view, cx, "李测试", "1965");
+    view.update_in(cx, |app, window, cx| {
+        app.quick_add_child(carol, window, cx);
+        app.open_picker(PersonField::ParentChild, window, cx);
+        app.picker_choose(alice, window, cx);
+        app.submit_form(window, cx);
+        assert!(app.form_submitting);
+    })
+    .unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.parent_facts.len() == 1)
+        }),
+        "parent fact should commit; form error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let parent_edge = view.read_with(cx, |app, _| app.selection).unwrap();
+    assert!(matches!(parent_edge, Selection::Edge(edge) if edge.kind == EdgeKind::Parent));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Delete-fact confirmation modal renders; cancel leaves the fact intact.
+    view.update_in(cx, |app, window, cx| {
+        if let Selection::Edge(edge) = app.selection {
+            app.ask_delete_fact(edge, window, cx);
+        }
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| app.close_modal(window, cx))
+        .unwrap();
+    assert!(
+        view.read_with(cx, |app, _| app.library().unwrap().parent_facts.len() == 1)
+            .unwrap()
+    );
+
+    // Editing an existing person keeps their identity and persists the change.
+    view.update_in(cx, |app, window, cx| {
+        app.change_selection(Selection::Person(alice), true, cx);
+        assert!(app.request(ProtectedAction::BeginEditPerson(alice), window, cx));
+        let Some(FormState::Person(form)) = app.form.as_mut() else {
+            panic!("edit-person form was not opened");
+        };
+        form.name
+            .update(cx, |input, cx| input.set_value("张测试改", window, cx));
+        app.submit_form(window, cx);
+    })
+    .unwrap();
+    draw(&view, cx);
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting && app.form.is_none() && person_count(app) == 3
+        }),
+        "editing a person should commit"
+    );
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.library()
+                .and_then(|library| library.person(alice))
+                .is_some_and(|person| person.name == "张测试改")
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // A cyclic parent attempt is rejected by the worker; the draft stays open
+    // with an error, and cancelling it prompts before discarding.
+    view.update_in(cx, |app, window, cx| {
+        app.quick_add_child(alice, window, cx);
+        app.open_picker(PersonField::ParentChild, window, cx);
+        app.picker_choose(carol, window, cx);
+        app.submit_form(window, cx);
+        assert!(app.form_submitting);
+    })
+    .unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting && app.form.is_some() && app.form_error.is_some()
+        }),
+        "cycle should be rejected and keep the draft"
+    );
+    assert!(
+        view.read_with(cx, |app, _| app.library().unwrap().parent_facts.len() == 1)
+            .unwrap(),
+        "rejected command must not change committed facts"
+    );
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| {
+        assert!(!app.request(ProtectedAction::CancelForm, window, cx));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmDiscard {
+                action: ProtectedAction::CancelForm
+            })
+        ));
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| {
+        app.confirm_discard(ProtectedAction::CancelForm, window, cx);
+        assert!(app.form.is_none());
+    })
+    .unwrap();
+    draw(&view, cx);
+
+    // Deleting a person shows impact and removes incident facts.
+    view.update_in(cx, |app, window, cx| {
+        app.ask_delete_person(bob, window, cx);
+        assert!(matches!(app.modal, Some(Modal::ConfirmDeletePerson { id }) if id == bob));
+    })
+    .unwrap();
+    draw(&view, cx);
+    view.update_in(cx, |app, _window, cx| app.confirm_delete_person(bob, cx))
+        .unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.has_pending_apply()
+                && app.library().is_some_and(|library| {
+                    library.people.len() == 2
+                        && !library.people.contains_key(&bob)
+                        && library.partner_facts.is_empty()
+                })
+        }),
+        "deleting bob should also remove the partner fact"
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Free layout, a saved pin, relayout confirmation and pin clearing.
+    view.update_in(cx, |app, _window, cx| {
+        if app.selection != Selection::Person(alice) {
+            app.change_selection(Selection::Person(alice), true, cx);
+        }
+        app.change_layout_kind(LayoutKind::Force, cx);
+    })
+    .unwrap();
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    view.update_in(cx, |app, _window, cx| {
+        assert!(app.send_apply(
+            Command::SetPin {
+                layout: LayoutKind::Force,
+                person: alice,
+                x: 140.0,
+                y: -30.0
+            },
+            AfterApply::PinSet,
+            cx
+        ));
+    })
+    .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        !app.has_pending_apply() && app.library().is_some_and(|library| library.pins.len() == 1)
+    }));
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| app.relayout_or_confirm(window, cx))
+        .unwrap();
+    assert!(view.read_with(cx, |app, _| app.modal.is_some()).unwrap());
+    assert!(
+        view.read_with(cx, |app, _| matches!(&app.modal, Some(Modal::ConfirmClearPins)))
+            .unwrap()
+    );
+    draw(&view, cx);
+    view.update_in(cx, |app, _window, cx| app.confirm_clear_pins(cx))
+        .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        !app.has_pending_apply() && app.library().is_some_and(|library| library.pins.is_empty())
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Filtering hides the only edge and all non-selected people while keeping
+    // the selected person; resetting brings everyone back.
+    view.update_in(cx, |app, _window, cx| {
+        app.set_filter(
+            GraphFilter {
+                show_parents: false,
+                ..GraphFilter::default()
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |app, _| app.projection().nodes).unwrap(),
+        vec![alice],
+        "active filter keeps only the selected person when no edge is visible"
+    );
+    view.update_in(cx, |app, _window, cx| app.reset_filter(cx))
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Closing the window with a dirty form is interrupted by a confirmation.
+    let blocked = view
+        .update_in(cx, |app, window, cx| {
+            assert!(app.request(ProtectedAction::BeginNewPerson, window, cx));
+            if let Some(FormState::Person(form)) = app.form.as_mut() {
+                form.name
+                    .update(cx, |input, cx| input.set_value("尚未保存", window, cx));
+            }
+            app.on_window_should_close(window, cx)
+        })
+        .unwrap();
+    assert!(!blocked, "dirty form must block window close until confirmed");
+    draw(&view, cx);
+    let should_quit = view
+        .read_with(cx, |app, _| {
+            matches!(
+                app.modal,
+                Some(Modal::ConfirmDiscard {
+                    action: ProtectedAction::QuitWindow
+                })
+            )
+        })
+        .unwrap();
+    assert!(should_quit);
+    view.update_in(cx, |app, window, cx| app.close_modal(window, cx))
+        .unwrap();
+    draw(&view, cx);
+}
+
+#[gpui_kit::test]
+fn welcome_recent_opens_existing_library_and_renders(cx: &mut TestAppContext) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("打开测试.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: path.clone(),
+            title: "打开测试".to_owned(),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let opened = loop {
+        match client.try_next().unwrap() {
+            Some(StoreEvent::LibraryOpened {
+                id: 1,
+                result: Ok(opened),
+            }) => break opened,
+            Some(StoreEvent::LibraryOpened { result: Err(err), .. }) => {
+                panic!("seed library should open: {}", err.message)
+            }
+            Some(_) => {}
+            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            None => panic!("timed out creating seed library"),
+        }
+    };
+    drop(client);
+    assert_eq!(opened.path, path);
+
+    let settings = AppSettings {
+        recent: vec![crate::settings::RecentLibrary {
+            path: opened.path.clone(),
+            title: opened.title.clone(),
+        }],
+    };
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| RelGraphApp::new_with_settings(window, cx, settings, false));
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.library.is_none() && app.settings.recent.len() == 1 && app.modal.is_none()
+        })
+        .unwrap()
+    );
+
+    // This is the action behind clicking a recent-library row.
+    view.update(cx, |app, cx| app.open_library_path(opened.path.clone(), cx))
+        .unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && !app.has_pending_open()
+        }),
+        "existing library should open from the welcome screen"
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    let loaded = view
+        .read_with(cx, |app, _| {
+            let loaded = app.library.as_ref().expect("opened library");
+            (
+                loaded.path.clone(),
+                loaded.title.clone(),
+                loaded.library.people.len(),
+            )
+        })
+        .unwrap();
+    assert_eq!(loaded.0, opened.path);
+    assert_eq!(loaded.1, "打开测试");
+    assert_eq!(loaded.2, 0);
+    assert_eq!(
+        view.read_with(cx, |app, _| app.settings.recent.len()).unwrap(),
+        1,
+        "opening a recent library should not duplicate its entry"
+    );
+}
+
+fn named_person(name: &str) -> PersonInput {
+    PersonInput {
+        name: name.to_owned(),
+        aliases: Vec::new(),
+        gender: Gender::Unknown,
+        life_status: LifeStatus::Living,
+        birth_date: None,
+        death_date: None,
+        notes: String::new(),
+    }
+}
+
+fn wait_store(client: &relgraph_store::StoreClient, id: u64) -> relgraph_store::StoreEvent {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match client.try_next().expect("worker channel") {
+            Some(event) if event.id() == id => return event,
+            Some(_) => {}
+            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            None => panic!("timed out waiting for store event {id}"),
+        }
+    }
+}
+
+fn canvas_point(app: &RelGraphApp, id: PersonId) -> (f32, f32) {
+    let geometry = app.geometry();
+    let node = geometry
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("node {id} should be laid out"));
+    let screen = app.viewport.world_to_screen(node.center);
+    (
+        LEFT_PANEL_WIDTH + screen.x as f32,
+        TOPBAR_HEIGHT + screen.y as f32,
+    )
+}
+
+#[gpui_kit::test]
+fn graph_mouse_click_wheel_drag_and_keyboard_events_drive_selection_zoom_and_pins(cx: &mut TestAppContext) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("交互测试.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: path.clone(),
+            title: "交互测试".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 1),
+        StoreEvent::LibraryOpened { result: Ok(_), .. }
+    ));
+    client
+        .send(StoreRequest::Apply {
+            id: 2,
+            command: Command::CreatePerson(named_person("甲")),
+        })
+        .unwrap();
+    let parent = match wait_store(&client, 2) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => outcome.library.people.values().next().unwrap().id,
+        other => panic!("creating 甲 failed: {other:?}"),
+    };
+    client
+        .send(StoreRequest::Apply {
+            id: 3,
+            command: Command::CreatePerson(named_person("乙")),
+        })
+        .unwrap();
+    let child = match wait_store(&client, 3) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => {
+            outcome
+                .library
+                .people
+                .values()
+                .find(|person| person.id != parent)
+                .unwrap()
+                .id
+        }
+        other => panic!("creating 乙 failed: {other:?}"),
+    };
+    client
+        .send(StoreRequest::Apply {
+            id: 4,
+            command: Command::CreateParent(ParentInput {
+                parent,
+                child,
+                nature: ParentNature::Biological,
+                note: String::new(),
+            }),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 4),
+        StoreEvent::CommandApplied {
+            result: Ok(outcome),
+            ..
+        } if outcome.library.parent_facts.len() == 1
+    ));
+    drop(client);
+
+    let settings = AppSettings {
+        recent: vec![crate::settings::RecentLibrary {
+            path: path.clone(),
+            title: "交互测试".to_owned(),
+        }],
+    };
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| RelGraphApp::new_with_settings(window, cx, settings, false));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+    view.update(cx, |app, cx| app.open_library_path(path.clone(), cx))
+        .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_some() && !app.has_pending_open()
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    let (child_x, child_y) = view.read_with(cx, |app, _| canvas_point(app, child)).unwrap();
+    cx.simulate_click(point(px(child_x), px(child_y)), Modifiers::default());
+    assert_eq!(
+        view.read_with(cx, |app, _| app.selection).unwrap(),
+        Selection::Person(child),
+        "clicking a node on the canvas should select it"
+    );
+
+    // Pointer-anchored wheel zoom: the world point under the cursor must stay
+    // put while the scale grows.
+    let (before_viewport, before_scale) = view
+        .read_with(cx, |app, _| (app.viewport, app.viewport.scale))
+        .unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(child_x), px(child_y)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(35.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    let after_scroll = view.read_with(cx, |app, _| app.viewport).unwrap();
+    assert!(
+        after_scroll.scale > before_scale * 1.02,
+        "wheel up should zoom in: {before_scale} -> {}",
+        after_scroll.scale
+    );
+    let local = WorldPoint::new(
+        child_x as f64 - f64::from(LEFT_PANEL_WIDTH),
+        child_y as f64 - f64::from(TOPBAR_HEIGHT),
+    );
+    let world_before: WorldPoint = before_viewport.screen_to_world(local);
+    let world_after = after_scroll.screen_to_world(local);
+    assert!(
+        (world_before.x - world_after.x).abs() < 0.05 && (world_before.y - world_after.y).abs() < 0.05,
+        "zoom should keep the cursor's world anchor fixed: {world_before:?} vs {world_after:?}"
+    );
+
+    // Keyboard zoom and fit while the graph has focus.
+    let scale_before_keys = after_scroll.scale;
+    cx.simulate_keystrokes("=");
+    let scale_after_plus = view.read_with(cx, |app, _| app.viewport.scale).unwrap();
+    assert!(
+        scale_after_plus > scale_before_keys * 1.15,
+        "'=' should zoom in when the graph is focused: {scale_before_keys} -> {scale_after_plus}"
+    );
+    cx.simulate_keystrokes("0");
+    let fitted = view.read_with(cx, |app, _| app.viewport).unwrap();
+    let nodes = view.read_with(cx, |app, _| app.projection().nodes).unwrap();
+    let positions = view.read_with(cx, |app, _| app.positions.clone()).unwrap();
+    let graph_size = view.read_with(cx, |app, _| app.graph_size).unwrap();
+    let expected_fit = Viewport::fit(
+        relgraph_core::content_bounds(&nodes, &positions),
+        graph_size,
+        super::GRAPH_PADDING,
+    );
+    assert!(
+        (fitted.scale - expected_fit.scale).abs() < 1e-9,
+        "'0' should fit the graph: {} vs {}",
+        fitted.scale,
+        expected_fit.scale
+    );
+    draw(&view, cx);
+
+    // Drag the child node by a screen-space delta; that should persist a pin
+    // for the active layout at the node's new world position.
+    let (drag_x, drag_y) = view.read_with(cx, |app, _| canvas_point(app, child)).unwrap();
+    let (origin_position, drag_scale) = view
+        .read_with(cx, |app, _| (app.positions[&child], app.viewport.scale))
+        .unwrap();
+    let delta_screen = (36.0_f32, 24.0_f32);
+    cx.simulate_mouse_down(
+        point(px(drag_x), px(drag_y)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        point(px(drag_x + delta_screen.0), px(drag_y + delta_screen.1)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(drag_x + delta_screen.0), px(drag_y + delta_screen.1)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.has_pending_apply() && app.library().is_some_and(|library| library.pins.len() == 1)
+        }),
+        "drag release should commit a pin through the store worker"
+    );
+    let expected_x = origin_position.x + f64::from(delta_screen.0) / drag_scale;
+    let expected_y = origin_position.y + f64::from(delta_screen.1) / drag_scale;
+    let (pin_x, pin_y, pin_person, pin_layout) = view
+        .read_with(cx, |app, _| {
+            let pin = app.library().unwrap().pins.values().next().expect("saved pin");
+            (pin.x, pin.y, pin.person, pin.layout)
+        })
+        .unwrap();
+    assert_eq!(pin_person, child);
+    assert_eq!(pin_layout, LayoutKind::Family);
+    assert!(
+        (pin_x - expected_x).abs() < 0.6 && (pin_y - expected_y).abs() < 0.6,
+        "pin should be saved at the dragged world position: expected ({expected_x}, {expected_y}), got ({pin_x}, {pin_y})"
+    );
+    draw(&view, cx);
+
+    // Arrow-key navigation moves selection to the only visible neighbour.
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        view.read_with(cx, |app, _| app.selection).unwrap(),
+        Selection::Person(parent),
+        "right arrow should select the visible parent"
+    );
+    draw(&view, cx);
+}
+
+#[gpui_kit::test]
+fn real_clicks_open_modals_focus_inputs_and_save_a_new_person(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+
+    cx.update(|window, cx| window.click("welcome-new-library", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(&app.modal, Some(Modal::NewLibrary { .. })))
+            .unwrap(),
+        "clicking the welcome button should open the new-library modal"
+    );
+
+    view.update_in(cx, |app, _window, _cx| {
+        if let Some(Modal::NewLibrary { location, .. }) = &mut app.modal {
+            *location = temp.path().to_path_buf();
+        } else {
+            panic!("new-library modal must be open");
+        }
+    })
+    .unwrap();
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("new-library-confirm", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && !app.has_pending_open()
+        }),
+        "clicking the modal's create button should create and open the library"
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    assert_eq!(view.read_with(cx, |app, _| person_count(app)).unwrap(), 0);
+
+    cx.update(|window, cx| window.click("toolbar-new-person", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| app.form.is_some()).unwrap(),
+        "clicking 新增人物 should open the person form"
+    );
+
+    // This is the path a real user takes: click the toolbar button and start
+    // typing immediately, without clicking the name field first.
+    cx.update(|window, cx| window.input("Alice", cx));
+    cx.run_until_parked();
+    let typed = view
+        .read_with(cx, |app, cx| {
+            let Some(FormState::Person(form)) = app.form.as_ref() else {
+                return String::new();
+            };
+            form.name.read(cx).value().to_string()
+        })
+        .unwrap();
+    assert_eq!(
+        typed, "Alice",
+        "the name input should hold focus and receive typed text"
+    );
+
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.values().any(|person| person.name == "Alice"))
+        }),
+        "clicking 保存人物 should save and close the form; form error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    let alice = view
+        .read_with(cx, |app, _| {
+            app.library().and_then(|library| {
+                library
+                    .people
+                    .values()
+                    .find(|person| person.name == "Alice")
+                    .map(|person| person.id)
+            })
+        })
+        .expect("Alice should be saved");
+
+    // Create a second person with real clicks and typing too.
+    cx.update(|window, cx| window.click("toolbar-new-person", cx));
+    draw(&view, cx);
+    cx.update(|window, cx| window.input("Bob", cx));
+    cx.run_until_parked();
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.values().any(|person| person.name == "Bob"))
+        }),
+        "clicking through a second person should save Bob; form error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    let bob = view
+        .read_with(cx, |app, _| app.selected_person())
+        .expect("Bob is selected");
+
+    cx.update(|window, cx| window.click("toolbar-new-relation", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(
+            &app.modal,
+            Some(Modal::RelationKind { .. })
+        ))
+        .unwrap(),
+        "clicking 新增关系 should open the relation type chooser"
+    );
+    let partner_option = cx
+        .debug_bounds("hit-relation-kind-partner")
+        .expect("relation-kind option should render")
+        .center();
+    cx.simulate_click(partner_option, Modifiers::default());
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| {
+            matches!(
+                &app.form,
+                Some(FormState::Partner(form)) if form.a == Some(bob) && app.modal.is_none()
+            )
+        })
+        .unwrap(),
+        "clicking 伴侣关系 in the chooser should open a partner form prefilled with Bob"
+    );
+
+    // Pick the other endpoint using the real picker button and clickable row.
+    cx.update(|window, cx| window.click("pick-PartnerB", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(
+            &app.modal,
+            Some(Modal::PickPerson {
+                field: PersonField::PartnerB,
+                ..
+            })
+        ))
+        .unwrap(),
+        "clicking the endpoint button should open the person picker"
+    );
+    let alice_row = cx
+        .debug_bounds(Box::leak(format!("hit-picker-person-{alice}").into_boxed_str()))
+        .expect("Alice's picker row should render")
+        .center();
+    cx.simulate_click(alice_row, Modifiers::default());
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| {
+            matches!(&app.form, Some(FormState::Partner(form)) if form.b == Some(alice) && app.modal.is_none())
+        })
+        .unwrap(),
+        "clicking Alice in the picker should fill the second partner endpoint"
+    );
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.partner_facts.len() == 1)
+        }),
+        "saving the partner form through the real button should commit; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let partner_saved = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            library
+                .partner_facts
+                .values()
+                .next()
+                .is_some_and(|fact| (fact.a == bob && fact.b == alice) || (fact.a == alice && fact.b == bob))
+        })
+        .unwrap();
+    assert!(partner_saved, "the partner fact should contain Alice and Bob");
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Clear the form error / any previous state to keep this test focused.
+    assert!(
+        view.read_with(cx, |app, _| app.form_error.is_none() && app.form.is_none())
+            .unwrap()
+    );
+}
+
+#[gpui_kit::test]
+fn embedded_sample_click_opens_builtin_library_and_reuses_the_local_copy(cx: &mut TestAppContext) {
+    let imported = relgraph_core::import_json(include_str!("../../assets/sample.relgraph.json")).unwrap();
+    assert_eq!(imported.title, "示例 · 张氏一家");
+    assert_eq!(imported.library.people.len(), 9);
+    assert_eq!(imported.library.parent_facts.len(), 10);
+    assert_eq!(imported.library.partner_facts.len(), 3);
+    assert_eq!(imported.library.relation_facts.len(), 0);
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let sample_root = temp.path().join("samples");
+    let expected_path = crate::settings::library_path_for(&sample_root, "示例 · 张氏一家");
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    view.update_in(cx, |app, _window, _cx| app.sample_root = sample_root.clone())
+        .unwrap();
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+
+    cx.update(|window, cx| window.click("welcome-open-sample", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && !app.has_pending_open() && app.pending.is_empty()
+        }),
+        "clicking 打开内置示例 should import and open the embedded sample"
+    );
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    let loaded = view
+        .read_with(cx, |app, _| {
+            let loaded = app.library.as_ref().expect("sample library opened");
+            (
+                loaded.title.clone(),
+                loaded.path.clone(),
+                loaded.library.people.len(),
+                loaded.library.parent_facts.len(),
+                loaded.library.partner_facts.len(),
+                loaded.library.relation_facts.len(),
+                app.positions.len(),
+                app.geometry().nodes.len(),
+                app.geometry().edges.len(),
+                app.settings.recent.len(),
+            )
+        })
+        .unwrap();
+    assert_eq!(loaded.0, "示例 · 张氏一家");
+    assert_eq!(loaded.1, expected_path);
+    assert_eq!(
+        (loaded.2, loaded.3, loaded.4, loaded.5),
+        (9, 10, 3, 0),
+        "the opened sample should contain the complete example dataset"
+    );
+    assert_eq!(
+        (loaded.6, loaded.7, loaded.8),
+        (9, 9, 13),
+        "the sample should be laid out and show all facts on the graph"
+    );
+    assert_eq!(loaded.9, 1, "the opened sample should be remembered once");
+    assert!(expected_path.exists(), "sample copy should be persisted on disk");
+
+    let places = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            library
+                .people
+                .values()
+                .map(|person| (person.name.clone(), app.positions[&person.id]))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        })
+        .unwrap();
+    let at = |name: &str| {
+        places
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let close = |left: f64, right: f64| (left - right).abs() < 1e-6;
+    assert!(close(at("张建国").y, at("李秀兰").y));
+    assert!(close(at("张伟").y, at("王芳").y));
+    assert!(close(at("张伟").y, at("张敏").y));
+    assert!(close(at("张敏").y, at("陈晨").y));
+    assert!(at("张建国").y < at("张伟").y - 100.0);
+    assert!(close(at("张一凡").y, at("张思雨").y));
+    assert!(close(at("张一凡").y, at("陈星").y));
+    assert!(at("张伟").y < at("张一凡").y - 100.0);
+    assert!(at("张建国").x < at("李秀兰").x);
+    assert!(at("张伟").x < at("王芳").x);
+    assert!(at("王芳").x < at("张敏").x);
+    assert!(at("张敏").x < at("陈晨").x);
+    let root_center = (at("张建国").x + at("李秀兰").x) * 0.5;
+    let left_parents = (at("张伟").x + at("王芳").x) * 0.5;
+    let right_parents = (at("张敏").x + at("陈晨").x) * 0.5;
+    assert!(left_parents < right_parents);
+    assert!(close(root_center, (left_parents + right_parents) * 0.5));
+    let left_children = (at("张一凡").x + at("张思雨").x) * 0.5;
+    assert!(close(left_children, left_parents));
+    assert!(close(at("陈星").x, right_parents));
+    assert!(at("张一凡").x < at("张思雨").x);
+    assert!(at("张一凡").x > at("张伟").x && at("张思雨").x < at("王芳").x);
+
+    let (parents, parent_routes, partners, partner_routes) = view
+        .read_with(cx, |app, _| {
+            let geometry = app.geometry();
+            let parents: Vec<_> = geometry
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Parent)
+                .collect();
+            let partners: Vec<_> = geometry
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Partner)
+                .collect();
+            (
+                parents.len(),
+                parents.iter().all(|edge| edge.route.is_some()),
+                partners.len(),
+                partners.iter().all(|edge| edge.route.is_none()),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        (parents, parent_routes, partners, partner_routes),
+        (10, true, 3, true),
+        "sample parent facts should use family-tree routes and partner facts stay straight"
+    );
+
+    // Clicking the horizontal rail of a family-tree branch must select the
+    // parent fact through the same geometry that paints the route.
+    let (rail_screen, expected_hit) = view
+        .read_with(cx, |app, _| {
+            let geometry = app.geometry();
+            let edge = geometry
+                .edges
+                .iter()
+                .find(|edge| {
+                    edge.kind == EdgeKind::Parent && edge.route.as_ref().is_some_and(|route| route.len() == 4)
+                })
+                .expect("sample should have a routed parent edge");
+            let route = edge.route.as_ref().unwrap();
+            let on_rail = (route[1] + route[2]) * 0.5;
+            let screen = app.viewport.world_to_screen(on_rail);
+            let hit = geometry.hit_test(&app.viewport, screen, 7.0);
+            (screen, hit)
+        })
+        .unwrap();
+    let expected_edge = match expected_hit {
+        Some(HitTarget::Edge(edge)) => edge,
+        other => panic!("family-tree rail should hit an edge, got {other:?}"),
+    };
+    cx.simulate_click(
+        point(
+            px(LEFT_PANEL_WIDTH + rail_screen.x as f32),
+            px(TOPBAR_HEIGHT + rail_screen.y as f32),
+        ),
+        Modifiers::default(),
+    );
+    assert_eq!(
+        view.read_with(cx, |app, _| app.selection).unwrap(),
+        Selection::Edge(expected_edge),
+        "clicking the routed branch should select its parent fact"
+    );
+    draw(&view, cx);
+
+    // Closing and opening again must reuse the same locally created sample
+    // folder rather than trying to import over it.
+    let marker = expected_path.join("user-marker.txt");
+    std::fs::write(&marker, "keep my copy").unwrap();
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::CloseLibrary, window, cx));
+    })
+    .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_none() && app.pending.is_empty()
+    }));
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("welcome-open-sample", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && !app.has_pending_open() && app.pending.is_empty()
+        }),
+        "opening the sample a second time should succeed by opening the existing copy"
+    );
+    assert!(wait_layout(&view, cx));
+    assert!(marker.exists(), "existing sample copy must not be overwritten");
+    assert_eq!(
+        view.read_with(cx, |app, _| {
+            (
+                app.library.as_ref().map(|loaded| loaded.path.clone()),
+                app.library.as_ref().map(|loaded| loaded.library.people.len()),
+                app.settings.recent.len(),
+            )
+        })
+        .unwrap(),
+        (Some(expected_path), Some(9), 1),
+        "the sample should reopen from its remembered path without extra recents"
+    );
+    draw(&view, cx);
+}
