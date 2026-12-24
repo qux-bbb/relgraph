@@ -1,0 +1,4 @@
+// RelGraph application icon (RT_GROUP_ICON ID 1).
+// Windows Explorer uses it for the executable, and GPUI's Windows backend
+// loads resource ID 1 for the window class, title bar, taskbar and Alt+Tab.
+1 ICON "app-icon.ico"
