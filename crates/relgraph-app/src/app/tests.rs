@@ -1151,6 +1151,20 @@ fn embedded_sample_click_opens_builtin_library_and_reuses_the_local_copy(cx: &mu
         "sample parent facts should use family-tree routes and partner facts stay straight"
     );
 
+    cx.update(|window, cx| window.click("library-menu-button", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(&app.modal, Some(Modal::Library)))
+            .unwrap(),
+        "the explicit top-bar 资料库菜单 button should open the library actions"
+    );
+    cx.update(|window, cx| window.click("library-modal-done", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| app.modal.is_none()).unwrap(),
+        "完成 should close the library menu"
+    );
+
     // Clicking the horizontal rail of a family-tree branch must select the
     // parent fact through the same geometry that paints the route.
     let (rail_screen, expected_hit) = view

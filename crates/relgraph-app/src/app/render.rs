@@ -549,29 +549,31 @@ impl RelGraphApp {
             )
             .child(
                 div()
-                    .id("library-switcher")
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(36.))
-                    .px(px(12.))
-                    .rounded(px(10.))
-                    .bg(rgb(theme::PRIMARY_SOFT))
-                    .border_1()
-                    .border_color(rgb(theme::PRIMARY_LINE))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0xdeece5)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_library_modal(window, cx);
-                    }))
-                    .child(txt("▤", 13., theme::PRIMARY, FontWeight::SEMIBOLD))
-                    .child(div().max_w(px(230.)).truncate().child(txt(
-                        title,
-                        12.5,
-                        theme::PRIMARY_STRONG,
-                        FontWeight::SEMIBOLD,
-                    )))
-                    .child(txt("资料库 ▾", 11., theme::PRIMARY, FontWeight::NORMAL)),
+                    .gap(px(12.))
+                    .min_w(px(0.))
+                    .child(
+                        outline_button("library-menu-button", "▤ 资料库菜单 ▾", cx).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.open_library_modal(window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .id("current-library")
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.))
+                            .child(txt("当前资料库", 9.5, theme::MUTED, FontWeight::NORMAL))
+                            .child(div().max_w(px(230.)).truncate().child(txt(
+                                title,
+                                12.5,
+                                theme::INK,
+                                FontWeight::SEMIBOLD,
+                            ))),
+                    ),
             )
             .child(
                 div()
