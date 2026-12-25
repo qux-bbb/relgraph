@@ -7,8 +7,8 @@
 #![allow(clippy::unit_arg)]
 
 use super::{
-    AfterApply, FormState, LEFT_PANEL_WIDTH, Modal, PartnerNature, PersonField, ProtectedAction, RelGraphApp,
-    Selection, TOPBAR_HEIGHT,
+    AfterApply, DialogOutcome, FormState, LEFT_PANEL_WIDTH, Modal, PartnerNature, PersonField,
+    ProtectedAction, RelGraphApp, Selection, TOPBAR_HEIGHT,
 };
 use crate::settings::AppSettings;
 use gpui_kit::test::TestWindowExt;
@@ -1236,4 +1236,105 @@ fn embedded_sample_click_opens_builtin_library_and_reuses_the_local_copy(cx: &mu
         "the sample should reopen from its remembered path without extra recents"
     );
     draw(&view, cx);
+}
+
+#[gpui_kit::test]
+fn native_dialog_runs_off_the_gpui_thread_and_applies_its_result_when_polled(cx: &mut TestAppContext) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let library_path = temp.path().join("对话框打开测试.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: library_path.clone(),
+            title: "对话框打开测试".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 1),
+        StoreEvent::LibraryOpened { result: Ok(_), .. }
+    ));
+    drop(client);
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+
+    // Simulate a native dialog that stays open until this test releases it.
+    // Starting the dialog must return immediately instead of blocking inside
+    // the GPUI entity update; the result arrives through the background poll.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
+    view.update_in(cx, |app, _window, cx| {
+        app.begin_dialog(cx, move || {
+            let path = release_rx.recv_timeout(Duration::from_secs(2)).ok();
+            DialogOutcome::OpenLibrary(path)
+        });
+    })
+    .unwrap();
+    assert!(
+        view.read_with(cx, |app, _| app.dialog.is_some() && app.library.is_none())
+            .unwrap(),
+        "the dialog worker should be pending while the GPUI thread is free"
+    );
+
+    // Let GPUI's foreground ticker run while the simulated dialog is blocked.
+    // Before dialogs were off-thread, the ticker panicked on the re-entrant
+    // App borrow; keeping the UI responsive here is the core regression check.
+    thread::sleep(Duration::from_millis(120));
+    draw(&view, cx);
+    assert!(
+        !wait_until(&view, cx, Duration::from_millis(120), |app| {
+            app.dialog.is_none()
+        }),
+        "the dialog must still be pending before its worker produces a result"
+    );
+
+    release_tx.send(library_path).unwrap();
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            app.library.is_some() && app.dialog.is_none() && app.pending.is_empty()
+        }),
+        "the polled dialog result should open the selected library"
+    );
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.library
+                .as_ref()
+                .is_some_and(|loaded| loaded.title == "对话框打开测试")
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // The 更改位置 dialog has no open-window argument and applies its folder
+    // to the new-library modal when the result is polled.
+    view.update_in(cx, |app, window, cx| app.open_new_library_modal(window, cx))
+        .unwrap();
+    let chosen_location = temp.path().join("新的保存位置");
+    let target_for_dialog = chosen_location.clone();
+    view.update_in(cx, |app, _window, cx| {
+        app.begin_dialog(cx, move || {
+            DialogOutcome::NewLibraryLocation(Some(target_for_dialog.clone()))
+        });
+    })
+    .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(5), |app| {
+        app.dialog.is_none()
+    }));
+    assert!(
+        view.read_with(cx, |app, _| {
+            matches!(
+                &app.modal,
+                Some(Modal::NewLibrary { location, error: None, .. }) if location == &chosen_location
+            )
+        })
+        .unwrap(),
+        "the chosen folder should update the new-library location"
+    );
 }

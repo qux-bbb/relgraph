@@ -44,6 +44,7 @@ pub struct RelGraphApp {
     pub(super) form: Option<FormState>,
     pub(super) form_error: Option<String>,
     pub(super) form_submitting: bool,
+    pub(super) dialog: Option<DialogState>,
     pub(super) selection: Selection,
     pub(super) filter: GraphFilter,
     pub(super) layout_kind: LayoutKind,
@@ -108,6 +109,18 @@ pub(super) enum PendingOp {
     Apply(AfterApply),
     Backup,
     Close,
+}
+
+/// Result delivered from a native file dialog running on its own thread.
+pub(super) enum DialogOutcome {
+    NewLibraryLocation(Option<PathBuf>),
+    OpenLibrary(Option<PathBuf>),
+    ImportLibrary(Option<PathBuf>),
+    ExportBackup(Option<PathBuf>),
+}
+
+pub(super) struct DialogState {
+    pub receiver: Receiver<DialogOutcome>,
 }
 
 pub(super) enum AfterApply {
@@ -347,6 +360,7 @@ impl RelGraphApp {
             form: None,
             form_error: None,
             form_submitting: false,
+            dialog: None,
             selection: Selection::None,
             filter: GraphFilter::default(),
             layout_kind: LayoutKind::Family,

@@ -3378,8 +3378,8 @@ impl RelGraphApp {
                                     .child(
                                         outline_button("new-library-location", "更改位置…", cx)
                                             .small()
-                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                                this.choose_new_library_location(window, cx);
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                                this.choose_new_library_location(cx);
                                             })),
                                     ),
                             ),

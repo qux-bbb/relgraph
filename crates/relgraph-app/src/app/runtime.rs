@@ -510,6 +510,9 @@ impl RelGraphApp {
 
     pub(super) fn poll_background(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        if self.poll_dialog(cx) {
+            changed = true;
+        }
         loop {
             match self.store.try_next() {
                 Ok(Some(event)) => {
@@ -548,6 +551,24 @@ impl RelGraphApp {
         }
         if changed {
             cx.notify();
+        }
+    }
+
+    fn poll_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let received = self.dialog.as_ref().map(|state| state.receiver.try_recv());
+        match received {
+            None => false,
+            Some(Ok(outcome)) => {
+                self.dialog = None;
+                self.finish_dialog(outcome, cx);
+                true
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => false,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.dialog = None;
+                self.error_toast("文件选择窗口异常关闭，请重试。");
+                true
+            }
         }
     }
 

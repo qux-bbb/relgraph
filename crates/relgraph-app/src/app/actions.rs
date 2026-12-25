@@ -291,7 +291,7 @@ impl RelGraphApp {
         cx.notify();
     }
 
-    pub(super) fn choose_new_library_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_new_library_location(&mut self, cx: &mut Context<Self>) {
         let current = match &self.modal {
             Some(Modal::NewLibrary { location, .. }) => Some(location.clone()),
             _ => None,
@@ -299,23 +299,53 @@ impl RelGraphApp {
         let Some(current) = current else {
             return;
         };
-        let mut dialog = rfd::FileDialog::new().set_title("选择 RelGraph 资料库保存位置");
-        if current.exists() {
-            dialog = dialog.set_directory(&current);
-        }
-        let Some(folder) = dialog.pick_folder() else {
+        self.begin_dialog(cx, move || {
+            let mut dialog = rfd::FileDialog::new().set_title("选择 RelGraph 资料库保存位置");
+            if current.exists() {
+                dialog = dialog.set_directory(&current);
+            }
+            DialogOutcome::NewLibraryLocation(dialog.pick_folder())
+        });
+    }
+
+    /// Starts a blocking native dialog on its own thread. The dialog's nested
+    /// Windows message loop must never run inside a GPUI entity update: the
+    /// foreground ticker would try to borrow the app again and panic.
+    pub(super) fn begin_dialog<F>(&mut self, cx: &mut Context<Self>, open: F)
+    where
+        F: FnOnce() -> DialogOutcome + Send + 'static,
+    {
+        if self.dialog.is_some() {
+            self.info_toast("请先完成当前的文件选择窗口。");
+            cx.notify();
             return;
-        };
-        if let Some(Modal::NewLibrary {
-            title,
-            location,
-            error,
-        }) = &mut self.modal
-        {
-            *location = folder;
-            *error = None;
-            let title = title.clone();
-            title.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("relgraph-dialog".to_owned())
+            .spawn(move || {
+                let outcome = open();
+                let _ = sender.send(outcome);
+            });
+        match spawned {
+            Ok(_) => self.dialog = Some(DialogState { receiver }),
+            Err(err) => self.error_toast(format!("无法打开文件选择窗口：{err}")),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_dialog(&mut self, outcome: DialogOutcome, cx: &mut Context<Self>) {
+        match outcome {
+            DialogOutcome::NewLibraryLocation(Some(folder)) => {
+                if let Some(Modal::NewLibrary { location, error, .. }) = &mut self.modal {
+                    *location = folder;
+                    *error = None;
+                }
+            }
+            DialogOutcome::OpenLibrary(Some(path)) => self.open_library_path(path, cx),
+            DialogOutcome::ImportLibrary(Some(source)) => self.import_backup_from_path(source, cx),
+            DialogOutcome::ExportBackup(Some(path)) => self.export_backup_to_path(path, cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -371,13 +401,13 @@ impl RelGraphApp {
     }
 
     pub(super) fn pick_and_open_library(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("打开 RelGraph 资料库")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.open_library_path(path, cx);
+        self.begin_dialog(cx, || {
+            DialogOutcome::OpenLibrary(
+                rfd::FileDialog::new()
+                    .set_title("打开 RelGraph 资料库")
+                    .pick_folder(),
+            )
+        });
     }
 
     pub(super) fn open_library_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -395,13 +425,17 @@ impl RelGraphApp {
     }
 
     pub(super) fn pick_and_import_library(&mut self, cx: &mut Context<Self>) {
-        let Some(source) = rfd::FileDialog::new()
-            .set_title("导入 RelGraph 备份，新建资料库")
-            .add_filter("RelGraph 备份", &["json"])
-            .pick_file()
-        else {
-            return;
-        };
+        self.begin_dialog(cx, || {
+            DialogOutcome::ImportLibrary(
+                rfd::FileDialog::new()
+                    .set_title("导入 RelGraph 备份，新建资料库")
+                    .add_filter("RelGraph 备份", &["json"])
+                    .pick_file(),
+            )
+        });
+    }
+
+    fn import_backup_from_path(&mut self, source: PathBuf, cx: &mut Context<Self>) {
         if self.has_pending_open() {
             return;
         }
@@ -460,14 +494,23 @@ impl RelGraphApp {
             return;
         };
         let suggested = relgraph_store::manifest::backup_file_name(&loaded.title);
-        let Some(mut path) = rfd::FileDialog::new()
-            .set_title("导出 RelGraph 备份")
-            .set_file_name(&suggested)
-            .add_filter("RelGraph JSON 备份", &["json"])
-            .save_file()
-        else {
+        self.begin_dialog(cx, move || {
+            DialogOutcome::ExportBackup(
+                rfd::FileDialog::new()
+                    .set_title("导出 RelGraph 备份")
+                    .set_file_name(&suggested)
+                    .add_filter("RelGraph JSON 备份", &["json"])
+                    .save_file(),
+            )
+        });
+    }
+
+    fn export_backup_to_path(&mut self, mut path: PathBuf, cx: &mut Context<Self>) {
+        if self.library.is_none() {
+            self.error_toast("资料库已关闭，未导出备份。");
+            cx.notify();
             return;
-        };
+        }
         let lower = path.to_string_lossy().to_lowercase();
         if !lower.ends_with(".json") {
             let mut name = path
