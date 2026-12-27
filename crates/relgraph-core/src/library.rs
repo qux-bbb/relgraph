@@ -73,6 +73,44 @@ pub struct RelationInput {
     pub note: String,
 }
 
+/// One endpoint of a relationship being created. Existing people are
+/// referenced by id; a `New` endpoint becomes a person in the same atomic
+/// library command as the fact that connects it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonRef {
+    Existing(PersonId),
+    New(PersonInput),
+}
+
+/// A relationship command that can create either endpoint on the fly.
+/// Both endpoints may be existing, one may be new, or both may be new.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewRelationship {
+    Parent {
+        parent: PersonRef,
+        child: PersonRef,
+        nature: ParentNature,
+        note: String,
+    },
+    Partner {
+        a: PersonRef,
+        b: PersonRef,
+        nature: PartnerNature,
+        status: PartnerStatus,
+        period: Period,
+        note: String,
+    },
+    Relation {
+        from: PersonRef,
+        to: PersonRef,
+        category: RelationCategory,
+        label: String,
+        direction: RelationDirection,
+        period: Period,
+        note: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     CreatePerson(PersonInput),
@@ -100,6 +138,9 @@ pub enum Command {
         id: FactId,
     },
     CreateRelation(RelationInput),
+    CreateRelationship {
+        relationship: NewRelationship,
+    },
     UpdateRelation {
         id: FactId,
         input: RelationInput,
@@ -537,6 +578,96 @@ impl Library {
                 next.relation_facts.insert(id, fact.clone());
                 changes.upsert_relations.push(fact);
             }
+            Command::CreateRelationship { relationship } => match relationship {
+                NewRelationship::Parent {
+                    parent,
+                    child,
+                    nature,
+                    note,
+                } => {
+                    let parent = resolve_person_ref(&mut next, &mut changes, parent, now)?;
+                    let child = resolve_person_ref(&mut next, &mut changes, child, now)?;
+                    let mut id = FactId::new();
+                    while next.parent_facts.contains_key(&id) {
+                        id = FactId::new();
+                    }
+                    let fact = prepare_parent(
+                        id,
+                        ParentInput {
+                            parent,
+                            child,
+                            nature,
+                            note,
+                        },
+                        now,
+                        now,
+                    )?;
+                    next.parent_facts.insert(id, fact.clone());
+                    changes.upsert_parents.push(fact);
+                }
+                NewRelationship::Partner {
+                    a,
+                    b,
+                    nature,
+                    status,
+                    period,
+                    note,
+                } => {
+                    let a = resolve_person_ref(&mut next, &mut changes, a, now)?;
+                    let b = resolve_person_ref(&mut next, &mut changes, b, now)?;
+                    let mut id = FactId::new();
+                    while next.partner_facts.contains_key(&id) {
+                        id = FactId::new();
+                    }
+                    let fact = prepare_partner(
+                        id,
+                        PartnerInput {
+                            a,
+                            b,
+                            nature,
+                            status,
+                            period,
+                            note,
+                        },
+                        now,
+                        now,
+                    )?;
+                    next.partner_facts.insert(id, fact.clone());
+                    changes.upsert_partners.push(fact);
+                }
+                NewRelationship::Relation {
+                    from,
+                    to,
+                    category,
+                    label,
+                    direction,
+                    period,
+                    note,
+                } => {
+                    let from = resolve_person_ref(&mut next, &mut changes, from, now)?;
+                    let to = resolve_person_ref(&mut next, &mut changes, to, now)?;
+                    let mut id = FactId::new();
+                    while next.relation_facts.contains_key(&id) {
+                        id = FactId::new();
+                    }
+                    let fact = prepare_relation(
+                        id,
+                        RelationInput {
+                            from,
+                            to,
+                            category,
+                            label,
+                            direction,
+                            period,
+                            note,
+                        },
+                        now,
+                        now,
+                    )?;
+                    next.relation_facts.insert(id, fact.clone());
+                    changes.upsert_relations.push(fact);
+                }
+            },
             Command::UpdateRelation { id, input } => {
                 let old = next
                     .relation_facts
@@ -593,6 +724,32 @@ impl Library {
             library: next,
             changes,
         })
+    }
+}
+
+fn resolve_person_ref(
+    next: &mut Library,
+    changes: &mut ChangeSet,
+    person: PersonRef,
+    now: DateTime<Utc>,
+) -> Result<PersonId, DomainError> {
+    match person {
+        PersonRef::Existing(id) => {
+            if !next.people.contains_key(&id) {
+                return Err(DomainError::PersonNotFound(id));
+            }
+            Ok(id)
+        }
+        PersonRef::New(input) => {
+            let mut id = PersonId::new();
+            while next.people.contains_key(&id) {
+                id = PersonId::new();
+            }
+            let person = prepare_person(id, input, now, now)?;
+            next.people.insert(id, person.clone());
+            changes.upsert_people.push(person);
+            Ok(id)
+        }
     }
 }
 
@@ -1024,5 +1181,102 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn create_relationship_commits_one_or_two_new_people_with_the_fact() {
+        let lib = add(&Library::empty(), person("现有")).library;
+        let existing = *lib.people.keys().next().unwrap();
+        let applied = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Partner {
+                    a: PersonRef::Existing(existing),
+                    b: PersonRef::New(person("新伴侣")),
+                    nature: PartnerNature::Marriage,
+                    status: PartnerStatus::Ongoing,
+                    period: Period {
+                        start: None,
+                        end: None,
+                    },
+                    note: "  备注  ".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(applied.library.revision, 2);
+        assert_eq!(applied.library.people.len(), 2);
+        assert_eq!(applied.changes.upsert_people.len(), 1);
+        assert_eq!(applied.changes.upsert_partners.len(), 1);
+        let new_id = applied
+            .library
+            .people
+            .keys()
+            .copied()
+            .find(|id| *id != existing)
+            .unwrap();
+        assert_eq!(applied.library.people[&new_id].name, "新伴侣");
+        let fact = applied.library.partner_facts.values().next().unwrap();
+        assert_eq!((fact.a, fact.b), (existing, new_id));
+        assert_eq!(fact.note, "备注");
+        assert!(applied.library.validate().is_ok());
+
+        let both_new = applied
+            .library
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parent {
+                    parent: PersonRef::New(person("新父母")),
+                    child: PersonRef::New(person("新子女")),
+                    nature: ParentNature::Adoptive,
+                    note: String::new(),
+                },
+            })
+            .unwrap();
+        assert_eq!(both_new.library.revision, 3);
+        assert_eq!(both_new.library.people.len(), 4);
+        assert_eq!(both_new.changes.upsert_people.len(), 2);
+        assert_eq!(both_new.changes.upsert_parents.len(), 1);
+        let parent_fact = both_new.library.parent_facts.values().next().unwrap();
+        assert_ne!(parent_fact.parent, parent_fact.child);
+        assert_eq!(both_new.library.people[&parent_fact.parent].name, "新父母");
+        assert_eq!(both_new.library.people[&parent_fact.child].name, "新子女");
+        assert!(both_new.library.validate().is_ok());
+    }
+
+    #[test]
+    fn create_relationship_rolls_back_new_people_when_relation_is_invalid() {
+        let lib = add(&Library::empty(), person("现有")).library;
+        let existing = *lib.people.keys().next().unwrap();
+        let before = lib.clone();
+        let err = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Relation {
+                    from: PersonRef::Existing(existing),
+                    to: PersonRef::New(person("将被回滚")),
+                    category: RelationCategory::Social,
+                    label: "   ".into(),
+                    direction: RelationDirection::Symmetric,
+                    period: Period {
+                        start: None,
+                        end: None,
+                    },
+                    note: String::new(),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(err, DomainError::Validation(_)));
+        assert_eq!(lib, before);
+
+        let missing = PersonId::new();
+        let err = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parent {
+                    parent: PersonRef::New(person("不应留下")),
+                    child: PersonRef::Existing(missing),
+                    nature: ParentNature::Biological,
+                    note: String::new(),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(err, DomainError::PersonNotFound(id) if id == missing));
+        assert_eq!(lib, before);
     }
 }

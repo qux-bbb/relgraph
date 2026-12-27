@@ -133,8 +133,14 @@ pub(super) enum AfterApply {
 }
 
 pub(super) enum AfterSave {
-    Person { edit: Option<PersonId> },
-    Fact { edit: Option<EdgeRef> },
+    Person {
+        edit: Option<PersonId>,
+    },
+    Fact {
+        edit: Option<EdgeRef>,
+    },
+    /// A new relationship whose form also created one or both endpoints.
+    NewPeopleAndFact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +253,8 @@ pub(super) struct PersonForm {
 pub(super) struct ParentRaw {
     pub parent: Option<PersonId>,
     pub child: Option<PersonId>,
+    pub new_parent: Option<String>,
+    pub new_child: Option<String>,
     pub nature: ParentNature,
     pub note: String,
 }
@@ -255,6 +263,8 @@ pub(super) struct ParentForm {
     pub edit: Option<FactId>,
     pub parent: Option<PersonId>,
     pub child: Option<PersonId>,
+    pub new_parent: Option<Entity<InputState>>,
+    pub new_child: Option<Entity<InputState>>,
     pub nature: ParentNature,
     pub note: Entity<InputState>,
     pub initial: ParentRaw,
@@ -264,6 +274,8 @@ pub(super) struct ParentForm {
 pub(super) struct PartnerRaw {
     pub a: Option<PersonId>,
     pub b: Option<PersonId>,
+    pub new_a: Option<String>,
+    pub new_b: Option<String>,
     pub nature: PartnerNature,
     pub status: PartnerStatus,
     pub start: String,
@@ -275,6 +287,8 @@ pub(super) struct PartnerForm {
     pub edit: Option<FactId>,
     pub a: Option<PersonId>,
     pub b: Option<PersonId>,
+    pub new_a: Option<Entity<InputState>>,
+    pub new_b: Option<Entity<InputState>>,
     pub nature: PartnerNature,
     pub status: PartnerStatus,
     pub start: Entity<InputState>,
@@ -287,6 +301,8 @@ pub(super) struct PartnerForm {
 pub(super) struct RelationRaw {
     pub from: Option<PersonId>,
     pub to: Option<PersonId>,
+    pub new_from: Option<String>,
+    pub new_to: Option<String>,
     pub category: RelationCategory,
     pub label: String,
     pub direction: RelationDirection,
@@ -299,6 +315,8 @@ pub(super) struct RelationForm {
     pub edit: Option<FactId>,
     pub from: Option<PersonId>,
     pub to: Option<PersonId>,
+    pub new_from: Option<Entity<InputState>>,
+    pub new_to: Option<Entity<InputState>>,
     pub category: RelationCategory,
     pub label: Entity<InputState>,
     pub direction: RelationDirection,

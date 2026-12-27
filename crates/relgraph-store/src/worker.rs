@@ -479,7 +479,7 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relgraph_core::{Gender, LifeStatus, PersonInput};
+    use relgraph_core::{Gender, LifeStatus, NewRelationship, ParentNature, PersonInput, PersonRef};
     use tempfile::TempDir;
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -674,5 +674,104 @@ mod tests {
         // path_a and path_b are independent libraries.
         assert!(path_a.join("manifest.json").exists());
         assert!(path_b.join("surreal").exists());
+    }
+
+    #[test]
+    fn worker_commits_new_person_and_relationship_in_one_revision_and_reloads_both() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("Together.relgraph");
+        let client = spawn_surreal_worker();
+        client
+            .send(StoreRequest::Create {
+                id: 1,
+                path: path.clone(),
+                title: "一起创建".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            wait_event(&client, 1),
+            StoreEvent::LibraryOpened { result: Ok(_), .. }
+        ));
+        client
+            .send(StoreRequest::Apply {
+                id: 2,
+                command: Command::CreatePerson(person("孩子")),
+            })
+            .unwrap();
+        let child = match wait_event(&client, 2) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => *outcome.library.people.keys().next().unwrap(),
+            other => panic!("initial person failed: {other:?}"),
+        };
+        client
+            .send(StoreRequest::Apply {
+                id: 3,
+                command: Command::CreateRelationship {
+                    relationship: NewRelationship::Parent {
+                        parent: PersonRef::New(person("新父亲")),
+                        child: PersonRef::Existing(child),
+                        nature: ParentNature::Biological,
+                        note: "由加关系时创建".into(),
+                    },
+                },
+            })
+            .unwrap();
+        match wait_event(&client, 3) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => {
+                assert_eq!(outcome.library.people.len(), 2);
+                assert_eq!(outcome.library.parent_facts.len(), 1);
+                assert_eq!(outcome.library.revision, 2);
+                let fact = outcome.library.parent_facts.values().next().unwrap();
+                assert_eq!(fact.child, child);
+                assert_ne!(fact.parent, child);
+                assert_eq!(outcome.library.people[&fact.parent].name, "新父亲");
+            }
+            other => panic!("combined creation failed: {other:?}"),
+        }
+        // A rejected combined command must not persist its new person either.
+        client
+            .send(StoreRequest::Apply {
+                id: 4,
+                command: Command::CreateRelationship {
+                    relationship: NewRelationship::Relation {
+                        from: PersonRef::New(person("不应落库")),
+                        to: PersonRef::Existing(child),
+                        category: relgraph_core::RelationCategory::Social,
+                        label: "   ".into(),
+                        direction: relgraph_core::RelationDirection::Symmetric,
+                        period: relgraph_core::Period {
+                            start: None,
+                            end: None,
+                        },
+                        note: String::new(),
+                    },
+                },
+            })
+            .unwrap();
+        match wait_event(&client, 4) {
+            StoreEvent::CommandApplied { result: Err(err), .. } => {
+                assert!(!err.message.is_empty());
+            }
+            other => panic!("invalid combined command should fail: {other:?}"),
+        }
+        client.send(StoreRequest::Close { id: 5 }).unwrap();
+        assert!(matches!(
+            wait_event(&client, 5),
+            StoreEvent::LibraryClosed { result: Ok(()), .. }
+        ));
+        drop(client);
+        let reopened = block_on(async {
+            let mut backend = SurrealBackend::open(path).await.unwrap();
+            let loaded = backend.load().await.unwrap();
+            backend.shutdown().await.unwrap();
+            loaded.library
+        });
+        assert_eq!(reopened.revision, 2);
+        assert_eq!(reopened.people.len(), 2);
+        assert_eq!(reopened.parent_facts.len(), 1);
+        assert!(reopened.people.values().all(|person| person.name != "不应落库"));
     }
 }

@@ -1,12 +1,39 @@
 use super::*;
 use gpui_kit::component::input::{InputState, TextareaState};
 use relgraph_core::{
-    Gender, LifeStatus, ParentInput, PartialDate, PartnerInput, Period, PersonInput, RelationInput,
-    export::clean_title,
+    Gender, LifeStatus, NewRelationship, ParentInput, PartialDate, PartnerInput, PartnerStatus, Period,
+    PersonInput, PersonRef, RelationInput, export::clean_title,
 };
 
 const SAMPLE_TITLE: &str = "示例 · 张氏一家";
 const SAMPLE_EXPORT: &str = include_str!("../../assets/sample.relgraph.json");
+
+fn endpoint_person(
+    existing: Option<PersonId>,
+    new_name: Option<&str>,
+    label: &str,
+) -> Result<PersonRef, String> {
+    match (existing, new_name) {
+        (Some(id), None) => Ok(PersonRef::Existing(id)),
+        (None, Some(raw)) => {
+            let name = raw.trim();
+            if name.is_empty() {
+                return Err(format!("请填写{label}姓名，或改选已有人物"));
+            }
+            Ok(PersonRef::New(PersonInput {
+                name: name.to_owned(),
+                aliases: Vec::new(),
+                gender: Gender::Unknown,
+                life_status: LifeStatus::Unknown,
+                birth_date: None,
+                death_date: None,
+                notes: String::new(),
+            }))
+        }
+        (Some(_), Some(_)) => Err(format!("{label}同时指定了已有人物和新人物，请只保留一种")),
+        (None, None) => Err(format!("请选择或新建{label}")),
+    }
+}
 
 fn parse_optional_date(raw: &str, label: &str) -> Result<Option<PartialDate>, String> {
     let raw = raw.trim();
@@ -125,6 +152,14 @@ impl ParentForm {
         ParentRaw {
             parent: self.parent,
             child: self.child,
+            new_parent: self
+                .new_parent
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
+            new_child: self
+                .new_child
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
             nature: self.nature,
             note: self.note.read(cx).value().to_string(),
         }
@@ -136,6 +171,14 @@ impl PartnerForm {
         PartnerRaw {
             a: self.a,
             b: self.b,
+            new_a: self
+                .new_a
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
+            new_b: self
+                .new_b
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
             nature: self.nature,
             status: self.status,
             start: self.start.read(cx).value().to_string(),
@@ -150,6 +193,14 @@ impl RelationForm {
         RelationRaw {
             from: self.from,
             to: self.to,
+            new_from: self
+                .new_from
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
+            new_to: self
+                .new_to
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string()),
             category: self.category,
             label: self.label.read(cx).value().to_string(),
             direction: self.direction,
@@ -704,6 +755,8 @@ impl RelGraphApp {
             ParentRaw {
                 parent: Some(fact.parent),
                 child: Some(fact.child),
+                new_parent: None,
+                new_child: None,
                 nature: fact.nature,
                 note: fact.note,
             }
@@ -711,6 +764,8 @@ impl RelGraphApp {
             ParentRaw {
                 parent,
                 child,
+                new_parent: None,
+                new_child: None,
                 nature: ParentNature::Biological,
                 note: String::new(),
             }
@@ -725,6 +780,8 @@ impl RelGraphApp {
             edit,
             parent: values.parent,
             child: values.child,
+            new_parent: None,
+            new_child: None,
             nature: values.nature,
             note,
             initial,
@@ -756,6 +813,8 @@ impl RelGraphApp {
             PartnerRaw {
                 a: Some(fact.a),
                 b: Some(fact.b),
+                new_a: None,
+                new_b: None,
                 nature: fact.nature,
                 status: fact.status,
                 start: fact.period.start.map(|date| date.to_string()).unwrap_or_default(),
@@ -766,6 +825,8 @@ impl RelGraphApp {
             PartnerRaw {
                 a,
                 b,
+                new_a: None,
+                new_b: None,
                 nature: PartnerNature::Marriage,
                 status: PartnerStatus::Ongoing,
                 start: String::new(),
@@ -793,6 +854,8 @@ impl RelGraphApp {
             edit,
             a: values.a,
             b: values.b,
+            new_a: None,
+            new_b: None,
             nature: values.nature,
             status: values.status,
             start,
@@ -827,6 +890,8 @@ impl RelGraphApp {
             RelationRaw {
                 from: Some(fact.from),
                 to: Some(fact.to),
+                new_from: None,
+                new_to: None,
                 category: fact.category,
                 label: fact.label,
                 direction: fact.direction,
@@ -838,6 +903,8 @@ impl RelGraphApp {
             RelationRaw {
                 from,
                 to,
+                new_from: None,
+                new_to: None,
                 category: RelationCategory::Social,
                 label: String::new(),
                 direction: RelationDirection::Symmetric,
@@ -872,6 +939,8 @@ impl RelGraphApp {
             edit,
             from: values.from,
             to: values.to,
+            new_from: None,
+            new_to: None,
             category: values.category,
             label,
             direction: values.direction,
@@ -934,10 +1003,12 @@ impl RelGraphApp {
 
     pub(super) fn quick_add_parent(&mut self, person: PersonId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_parent_form(None, None, Some(person), window, cx);
+        self.activate_draft(PersonField::ParentParent, window, cx);
     }
 
     pub(super) fn quick_add_child(&mut self, person: PersonId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_parent_form(None, Some(person), None, window, cx);
+        self.activate_draft(PersonField::ParentChild, window, cx);
     }
 
     pub(super) fn quick_add_partner(
@@ -947,6 +1018,7 @@ impl RelGraphApp {
         cx: &mut Context<Self>,
     ) {
         self.open_partner_form(None, Some(person), None, window, cx);
+        self.activate_draft(PersonField::PartnerB, window, cx);
     }
 
     pub(super) fn quick_add_relation(
@@ -956,6 +1028,7 @@ impl RelGraphApp {
         cx: &mut Context<Self>,
     ) {
         self.open_relation_form(None, Some(person), None, window, cx);
+        self.activate_draft(PersonField::RelationTo, window, cx);
     }
 
     pub(super) fn open_picker(&mut self, field: PersonField, window: &mut Window, cx: &mut Context<Self>) {
@@ -977,17 +1050,129 @@ impl RelGraphApp {
         cx.notify();
     }
 
+    /// Switch one endpoint of a new relationship form from "pick existing" to
+    /// an inline new-person name. The person is only written when the whole
+    /// form is submitted, so cancelling leaves the library untouched.
+    pub(super) fn activate_draft(&mut self, field: PersonField, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+        if !form.is_new() {
+            self.error_toast("编辑已有关系时不能替换为新人物");
+            cx.notify();
+            return;
+        }
+        let existing = match (form, field) {
+            (FormState::Parent(form), PersonField::ParentParent) => form.new_parent.clone(),
+            (FormState::Parent(form), PersonField::ParentChild) => form.new_child.clone(),
+            (FormState::Partner(form), PersonField::PartnerA) => form.new_a.clone(),
+            (FormState::Partner(form), PersonField::PartnerB) => form.new_b.clone(),
+            (FormState::Relation(form), PersonField::RelationFrom) => form.new_from.clone(),
+            (FormState::Relation(form), PersonField::RelationTo) => form.new_to.clone(),
+            _ => return,
+        };
+        let draft = match existing {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("新人物姓名（必填）"));
+                let Some(form) = self.form.as_mut() else {
+                    return;
+                };
+                match (form, field) {
+                    (FormState::Parent(form), PersonField::ParentParent) => {
+                        form.parent = None;
+                        form.new_parent = Some(input.clone());
+                        if form.initial.new_parent.is_none() {
+                            form.initial.new_parent = Some(String::new());
+                        }
+                    }
+                    (FormState::Parent(form), PersonField::ParentChild) => {
+                        form.child = None;
+                        form.new_child = Some(input.clone());
+                        if form.initial.new_child.is_none() {
+                            form.initial.new_child = Some(String::new());
+                        }
+                    }
+                    (FormState::Partner(form), PersonField::PartnerA) => {
+                        form.a = None;
+                        form.new_a = Some(input.clone());
+                        if form.initial.new_a.is_none() {
+                            form.initial.new_a = Some(String::new());
+                        }
+                    }
+                    (FormState::Partner(form), PersonField::PartnerB) => {
+                        form.b = None;
+                        form.new_b = Some(input.clone());
+                        if form.initial.new_b.is_none() {
+                            form.initial.new_b = Some(String::new());
+                        }
+                    }
+                    (FormState::Relation(form), PersonField::RelationFrom) => {
+                        form.from = None;
+                        form.new_from = Some(input.clone());
+                        if form.initial.new_from.is_none() {
+                            form.initial.new_from = Some(String::new());
+                        }
+                    }
+                    (FormState::Relation(form), PersonField::RelationTo) => {
+                        form.to = None;
+                        form.new_to = Some(input.clone());
+                        if form.initial.new_to.is_none() {
+                            form.initial.new_to = Some(String::new());
+                        }
+                    }
+                    _ => return,
+                }
+                input
+            }
+        };
+        self.form_error = None;
+        draft.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn picker_start_new(
+        &mut self,
+        field: PersonField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.as_ref().is_none_or(|form| !form.is_new()) {
+            return;
+        }
+        self.modal = None;
+        self.activate_draft(field, window, cx);
+    }
+
     pub(super) fn picker_choose(&mut self, id: PersonId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::PickPerson { field, .. }) = self.modal.take() else {
             return;
         };
         match (&mut self.form, field) {
-            (Some(FormState::Parent(form)), PersonField::ParentParent) => form.parent = Some(id),
-            (Some(FormState::Parent(form)), PersonField::ParentChild) => form.child = Some(id),
-            (Some(FormState::Partner(form)), PersonField::PartnerA) => form.a = Some(id),
-            (Some(FormState::Partner(form)), PersonField::PartnerB) => form.b = Some(id),
-            (Some(FormState::Relation(form)), PersonField::RelationFrom) => form.from = Some(id),
-            (Some(FormState::Relation(form)), PersonField::RelationTo) => form.to = Some(id),
+            (Some(FormState::Parent(form)), PersonField::ParentParent) => {
+                form.parent = Some(id);
+                form.new_parent = None;
+            }
+            (Some(FormState::Parent(form)), PersonField::ParentChild) => {
+                form.child = Some(id);
+                form.new_child = None;
+            }
+            (Some(FormState::Partner(form)), PersonField::PartnerA) => {
+                form.a = Some(id);
+                form.new_a = None;
+            }
+            (Some(FormState::Partner(form)), PersonField::PartnerB) => {
+                form.b = Some(id);
+                form.new_b = None;
+            }
+            (Some(FormState::Relation(form)), PersonField::RelationFrom) => {
+                form.from = Some(id);
+                form.new_from = None;
+            }
+            (Some(FormState::Relation(form)), PersonField::RelationTo) => {
+                form.to = Some(id);
+                form.new_to = None;
+            }
             _ => return,
         }
         self.form_error = None;
@@ -1056,19 +1241,28 @@ impl RelGraphApp {
             return Err("没有可保存的亲子关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let parent = raw.parent.ok_or_else(|| "请选择父母".to_owned())?;
-        let child = raw.child.ok_or_else(|| "请选择子女".to_owned())?;
-        if parent == child {
+        let parent = endpoint_person(raw.parent, raw.new_parent.as_deref(), "父母")?;
+        let child = endpoint_person(raw.child, raw.new_child.as_deref(), "子女")?;
+        if let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (&parent, &child)
+            && parent == child
+        {
             return Err("父母和子女不能是同一个人".to_owned());
         }
-        let input = ParentInput {
-            parent,
-            child,
-            nature: raw.nature,
-            note: raw.note.trim().to_owned(),
-        };
-        let (command, after) = match form.edit {
-            Some(id) => (
+        let note = raw.note.trim().to_owned();
+        if let Some(id) = form.edit {
+            if matches!(parent, PersonRef::New(_)) || matches!(child, PersonRef::New(_)) {
+                return Err("编辑已有亲子关系时不能替换为新人物".to_owned());
+            }
+            let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (parent, child) else {
+                return Err("请选择已有的父母与子女".to_owned());
+            };
+            let input = ParentInput {
+                parent,
+                child,
+                nature: raw.nature,
+                note,
+            };
+            return Ok((
                 Command::UpdateParent { id, input },
                 AfterSave::Fact {
                     edit: Some(EdgeRef {
@@ -1076,10 +1270,32 @@ impl RelGraphApp {
                         id,
                     }),
                 },
-            ),
-            None => (Command::CreateParent(input), AfterSave::Fact { edit: None }),
+            ));
+        }
+        let has_new = matches!(parent, PersonRef::New(_)) || matches!(child, PersonRef::New(_));
+        if has_new {
+            return Ok((
+                Command::CreateRelationship {
+                    relationship: NewRelationship::Parent {
+                        parent,
+                        child,
+                        nature: raw.nature,
+                        note,
+                    },
+                },
+                AfterSave::NewPeopleAndFact,
+            ));
+        }
+        let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (parent, child) else {
+            return Err("请选择已有的父母与子女".to_owned());
         };
-        Ok((command, after))
+        let input = ParentInput {
+            parent,
+            child,
+            nature: raw.nature,
+            note,
+        };
+        Ok((Command::CreateParent(input), AfterSave::Fact { edit: None }))
     }
 
     fn build_partner_command(&self, cx: &App) -> Result<(Command, AfterSave), String> {
@@ -1087,9 +1303,11 @@ impl RelGraphApp {
             return Err("没有可保存的伴侣关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let a = raw.a.ok_or_else(|| "请选择第一位伴侣".to_owned())?;
-        let b = raw.b.ok_or_else(|| "请选择第二位伴侣".to_owned())?;
-        if a == b {
+        let a = endpoint_person(raw.a, raw.new_a.as_deref(), "第一位伴侣")?;
+        let b = endpoint_person(raw.b, raw.new_b.as_deref(), "第二位伴侣")?;
+        if let (PersonRef::Existing(a), PersonRef::Existing(b)) = (&a, &b)
+            && a == b
+        {
             return Err("伴侣双方不能是同一个人".to_owned());
         }
         let start = parse_optional_date(&raw.start, "开始日期")?;
@@ -1097,16 +1315,24 @@ impl RelGraphApp {
         if raw.status == PartnerStatus::Ongoing && end.is_some() {
             return Err("填写了结束日期时，请把状态改为“已结束”或“未知”".to_owned());
         }
-        let input = PartnerInput {
-            a,
-            b,
-            nature: raw.nature,
-            status: raw.status,
-            period: Period { start, end },
-            note: raw.note.trim().to_owned(),
-        };
-        let (command, after) = match form.edit {
-            Some(id) => (
+        let period = Period { start, end };
+        let note = raw.note.trim().to_owned();
+        if let Some(id) = form.edit {
+            if matches!(a, PersonRef::New(_)) || matches!(b, PersonRef::New(_)) {
+                return Err("编辑已有伴侣关系时不能替换为新人物".to_owned());
+            }
+            let (PersonRef::Existing(a), PersonRef::Existing(b)) = (a, b) else {
+                return Err("请选择已有的伴侣双方".to_owned());
+            };
+            let input = PartnerInput {
+                a,
+                b,
+                nature: raw.nature,
+                status: raw.status,
+                period,
+                note,
+            };
+            return Ok((
                 Command::UpdatePartner { id, input },
                 AfterSave::Fact {
                     edit: Some(EdgeRef {
@@ -1114,10 +1340,36 @@ impl RelGraphApp {
                         id,
                     }),
                 },
-            ),
-            None => (Command::CreatePartner(input), AfterSave::Fact { edit: None }),
+            ));
+        }
+        let has_new = matches!(a, PersonRef::New(_)) || matches!(b, PersonRef::New(_));
+        if has_new {
+            return Ok((
+                Command::CreateRelationship {
+                    relationship: NewRelationship::Partner {
+                        a,
+                        b,
+                        nature: raw.nature,
+                        status: raw.status,
+                        period,
+                        note,
+                    },
+                },
+                AfterSave::NewPeopleAndFact,
+            ));
+        }
+        let (PersonRef::Existing(a), PersonRef::Existing(b)) = (a, b) else {
+            return Err("请选择已有的伴侣双方".to_owned());
         };
-        Ok((command, after))
+        let input = PartnerInput {
+            a,
+            b,
+            nature: raw.nature,
+            status: raw.status,
+            period,
+            note,
+        };
+        Ok((Command::CreatePartner(input), AfterSave::Fact { edit: None }))
     }
 
     fn build_relation_command(&self, cx: &App) -> Result<(Command, AfterSave), String> {
@@ -1125,9 +1377,11 @@ impl RelGraphApp {
             return Err("没有可保存的人际关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let from = raw.from.ok_or_else(|| "请选择关系起点".to_owned())?;
-        let to = raw.to.ok_or_else(|| "请选择关系终点".to_owned())?;
-        if from == to {
+        let from = endpoint_person(raw.from, raw.new_from.as_deref(), "关系起点")?;
+        let to = endpoint_person(raw.to, raw.new_to.as_deref(), "关系终点")?;
+        if let (PersonRef::Existing(from), PersonRef::Existing(to)) = (&from, &to)
+            && from == to
+        {
             return Err("关系的两端不能是同一个人".to_owned());
         }
         if raw.label.trim().is_empty() {
@@ -1135,17 +1389,26 @@ impl RelGraphApp {
         }
         let start = parse_optional_date(&raw.start, "开始日期")?;
         let end = parse_optional_date(&raw.end, "结束日期")?;
-        let input = RelationInput {
-            from,
-            to,
-            category: raw.category,
-            label: raw.label.trim().to_owned(),
-            direction: raw.direction,
-            period: Period { start, end },
-            note: raw.note.trim().to_owned(),
-        };
-        let (command, after) = match form.edit {
-            Some(id) => (
+        let period = Period { start, end };
+        let label = raw.label.trim().to_owned();
+        let note = raw.note.trim().to_owned();
+        if let Some(id) = form.edit {
+            if matches!(from, PersonRef::New(_)) || matches!(to, PersonRef::New(_)) {
+                return Err("编辑已有关系时不能替换为新人物".to_owned());
+            }
+            let (PersonRef::Existing(from), PersonRef::Existing(to)) = (from, to) else {
+                return Err("请选择已有的关系两端".to_owned());
+            };
+            let input = RelationInput {
+                from,
+                to,
+                category: raw.category,
+                label,
+                direction: raw.direction,
+                period,
+                note,
+            };
+            return Ok((
                 Command::UpdateRelation { id, input },
                 AfterSave::Fact {
                     edit: Some(EdgeRef {
@@ -1153,9 +1416,37 @@ impl RelGraphApp {
                         id,
                     }),
                 },
-            ),
-            None => (Command::CreateRelation(input), AfterSave::Fact { edit: None }),
+            ));
+        }
+        let has_new = matches!(from, PersonRef::New(_)) || matches!(to, PersonRef::New(_));
+        if has_new {
+            return Ok((
+                Command::CreateRelationship {
+                    relationship: NewRelationship::Relation {
+                        from,
+                        to,
+                        category: raw.category,
+                        label,
+                        direction: raw.direction,
+                        period,
+                        note,
+                    },
+                },
+                AfterSave::NewPeopleAndFact,
+            ));
+        }
+        let (PersonRef::Existing(from), PersonRef::Existing(to)) = (from, to) else {
+            return Err("请选择已有的关系两端".to_owned());
         };
-        Ok((command, after))
+        let input = RelationInput {
+            from,
+            to,
+            category: raw.category,
+            label,
+            direction: raw.direction,
+            period,
+            note,
+        };
+        Ok((Command::CreateRelation(input), AfterSave::Fact { edit: None }))
     }
 }

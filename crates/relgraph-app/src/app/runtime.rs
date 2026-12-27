@@ -388,6 +388,39 @@ impl RelGraphApp {
                     self.error_toast("已保存，但没有找到新建的关系");
                 }
             }
+            AfterSave::NewPeopleAndFact => {
+                let new_people: Vec<PersonId> = new_library
+                    .people
+                    .keys()
+                    .filter(|id| {
+                        old_library
+                            .as_ref()
+                            .is_none_or(|old| !old.people.contains_key(id))
+                    })
+                    .copied()
+                    .collect();
+                let new_edge = old_library
+                    .as_ref()
+                    .and_then(|old| find_new_edge(old, &new_library));
+                if let [id] = new_people.as_slice() {
+                    let name = new_library
+                        .people
+                        .get(id)
+                        .map(|person| person.name.clone())
+                        .unwrap_or_else(|| "新人物".to_owned());
+                    self.selection = Selection::Person(*id);
+                    self.schedule_layout(false, Some(FocusAfter::Node(*id)), cx);
+                    self.info_toast(format!("已新建人物「{name}」并建立关系"));
+                } else if let Some(edge) = new_edge {
+                    self.selection = Selection::Edge(edge);
+                    self.schedule_layout(false, Some(FocusAfter::Edge(edge)), cx);
+                    if !new_people.is_empty() {
+                        self.info_toast(format!("已新建 {} 位人物并建立关系", new_people.len()));
+                    }
+                } else {
+                    self.error_toast("已保存，但没有找到新建的关系或人物");
+                }
+            }
         }
     }
 

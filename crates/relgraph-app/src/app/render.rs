@@ -1603,56 +1603,187 @@ impl RelGraphApp {
             })
             .collect();
         add_section("其他关系", relation_rows, &mut sections);
-        let relations_block =
+        let quick_circle = |glyph: &'static str, fg: u32, soft: u32| {
             div()
                 .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(section_heading("家庭与社会关系"))
-                        .child(txt(
-                            "点击条目可在图中定位",
-                            10.5,
-                            theme::FAINT,
-                            FontWeight::NORMAL,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(
-                            outline_button("quick-add-parent", "＋ 父母", cx)
-                                .small()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.quick_add_parent(id, window, cx);
-                                })),
-                        )
-                        .child(outline_button("quick-add-child", "＋ 子女", cx).small().on_click(
-                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .items_center()
+                .justify_center()
+                .size(px(40.))
+                .rounded_full()
+                .bg(rgb(soft))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(fg))
+                .child(txt(glyph, 18., fg, FontWeight::MEDIUM))
+        };
+        let quick_card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(txt(
+                        format!("添加与「{}」的关系", person.name),
+                        12.5,
+                        theme::INK,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(txt("点＋可直接新建人物", 10., theme::MUTED, FontWeight::NORMAL)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(202.))
+                    .rounded(px(16.))
+                    .bg(rgb(theme::CARD))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SOFT))
+                    // Light relationship guides, mirrored from the quick-add sketch.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(159.))
+                            .top(px(60.))
+                            .w(px(2.))
+                            .h(px(6.))
+                            .bg(rgb(theme::PRIMARY_LINE)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(72.))
+                            .top(px(88.))
+                            .w(px(64.))
+                            .h(px(2.))
+                            .bg(rgb(theme::PRIMARY_LINE)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(159.))
+                            .top(px(132.))
+                            .w(px(2.))
+                            .h(px(10.))
+                            .bg(rgb(theme::PRIMARY_LINE)),
+                    )
+                    .child(
+                        div()
+                            .id("quick-add-parent")
+                            .debug_selector(|| "hit-quick-add-parent".into())
+                            .role(gpui_kit::Role::Button)
+                            .aria_label("添加父母并新建人物")
+                            .absolute()
+                            .left(px(126.))
+                            .top(px(0.))
+                            .w(px(68.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .pt(px(2.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.quick_add_parent(id, window, cx);
+                            }))
+                            .child(quick_circle("＋", theme::AMBER, 0xf4ead9))
+                            .child(txt("父母", 11., theme::AMBER, FontWeight::SEMIBOLD)),
+                    )
+                    .child(
+                        div()
+                            .id("quick-add-partner")
+                            .debug_selector(|| "hit-quick-add-partner".into())
+                            .role(gpui_kit::Role::Button)
+                            .aria_label("添加伴侣并新建人物")
+                            .absolute()
+                            .left(px(8.))
+                            .top(px(68.))
+                            .w(px(86.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.quick_add_partner(id, window, cx);
+                            }))
+                            .child(quick_circle("＋", theme::CLAY, theme::CLAY_SOFT))
+                            .child(txt("伴侣", 11., theme::CLAY, FontWeight::SEMIBOLD)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(112.))
+                            .top(px(64.))
+                            .w(px(96.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .p(px(3.))
+                                    .bg(rgb(theme::PRIMARY_SOFT))
+                                    .border_1()
+                                    .border_color(rgb(theme::PRIMARY_LINE))
+                                    .child(avatar(&initial_of(&person.name), palette, 42.)),
+                            )
+                            .child(div().max_w(px(92.)).truncate().child(txt(
+                                &person.name,
+                                11.5,
+                                theme::INK,
+                                FontWeight::SEMIBOLD,
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("quick-add-child")
+                            .debug_selector(|| "hit-quick-add-child".into())
+                            .role(gpui_kit::Role::Button)
+                            .aria_label("添加子女并新建人物")
+                            .absolute()
+                            .left(px(126.))
+                            .top(px(140.))
+                            .w(px(68.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.quick_add_child(id, window, cx);
-                            }),
-                        ))
-                        .child(
-                            outline_button("quick-add-partner", "＋ 伴侣", cx)
-                                .small()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.quick_add_partner(id, window, cx);
-                                })),
-                        )
-                        .child(
-                            outline_button("quick-add-relation", "＋ 其他关系", cx)
-                                .small()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.quick_add_relation(id, window, cx);
-                                })),
-                        ),
-                );
+                            }))
+                            .child(quick_circle("＋", theme::PRIMARY, theme::PRIMARY_SOFT))
+                            .child(txt("子女", 11., theme::PRIMARY, FontWeight::SEMIBOLD)),
+                    ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    ghost_button("quick-add-relation", "＋ 其他关系")
+                        .small()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.quick_add_relation(id, window, cx);
+                        })),
+                ),
+            );
+        let relations_block = div().flex().flex_col().gap(px(10.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_heading("家庭与社会关系"))
+                .child(txt(
+                    "点击条目可在图中定位",
+                    10.5,
+                    theme::FAINT,
+                    FontWeight::NORMAL,
+                )),
+        );
         let relations_block = if sections.is_empty() {
             relations_block.child(
                 div()
@@ -1672,6 +1803,7 @@ impl RelGraphApp {
             .flex_col()
             .gap(px(18.))
             .child(hero)
+            .child(quick_card)
             .child(about)
             .child(relations_block);
         right_shell(header, body, &self.right_scroll)
@@ -2705,6 +2837,85 @@ impl RelGraphApp {
             )
     }
 
+    fn endpoint_field(
+        &self,
+        label: &'static str,
+        field: PersonField,
+        person_id: Option<PersonId>,
+        draft: Option<&Entity<InputState>>,
+        library: &Library,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        match draft {
+            Some(input) => self.draft_person_field(label, field, input, cx),
+            None => self.picker_field(label, person_id, field, library, cx),
+        }
+    }
+
+    fn draft_person_field(
+        &self,
+        label: &'static str,
+        field: PersonField,
+        input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        form_field(
+            label,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(9.))
+                .rounded(px(10.))
+                .bg(rgb(theme::PRIMARY_SOFT))
+                .border_1()
+                .border_color(rgb(theme::PRIMARY_LINE))
+                .debug_selector(move || format!("draft-person-{field:?}"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(24.))
+                                .rounded_full()
+                                .bg(rgb(theme::PRIMARY))
+                                .child(txt("新", 11., 0xffffff, FontWeight::BOLD)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(Input::new(input).w_full().cleanable(true)),
+                        )
+                        .child(
+                            outline_button(
+                                SharedString::from(format!("pick-existing-{field:?}")),
+                                "选已有…",
+                                cx,
+                            )
+                            .small()
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.open_picker(field, window, cx);
+                                },
+                            )),
+                        ),
+                )
+                .child(txt(
+                    "填写姓名即可，新人物会随这条关系一起保存；其他资料可在保存后补充。",
+                    10.5,
+                    theme::INK_SOFT,
+                    FontWeight::NORMAL,
+                )),
+        )
+    }
+
     fn form_footer(&self, save_label: &'static str, cx: &mut Context<Self>) -> Div {
         let submitting = self.form_submitting;
         div()
@@ -2765,10 +2976,14 @@ impl RelGraphApp {
                 "姓名是唯一必填项。日期可以只写到年（YYYY）或月（YYYY-MM），不确定时留空；别名用逗号分隔。"
             }
             FormState::Parent(_) => {
-                "请选择父母和子女。同一对人物可以记录多种亲子性质；系统会拒绝形成亲子环的改动。"
+                "可选择已有的人物，也可直接为任一方填写新人物姓名；新人物会与亲子关系一起保存。同一对人物可以记录多种亲子性质，系统会拒绝形成亲子环的改动。"
             }
-            FormState::Partner(_) => "伴侣关系没有先后顺序。状态为“持续”时请不要填写结束日期。",
-            FormState::Relation(_) => "请选择起点、终点并填写标签。无向关系保存时会自动规范化两端顺序。",
+            FormState::Partner(_) => {
+                "可选择已有或直接新建一方、双方人物；新人物随伴侣关系一起保存。状态为“持续”时请不要填写结束日期。"
+            }
+            FormState::Relation(_) => {
+                "可选择已有或直接新建端点人物；填写关系标签后，新人物与关系一起保存。无向关系会自动规范化两端顺序。"
+            }
         };
         fields.push(
             div()
@@ -2857,8 +3072,22 @@ impl RelGraphApp {
                 fields.push(self.form_footer("保存人物", cx));
             }
             FormState::Parent(form) => {
-                fields.push(self.picker_field("父母 *", form.parent, PersonField::ParentParent, library, cx));
-                fields.push(self.picker_field("子女 *", form.child, PersonField::ParentChild, library, cx));
+                fields.push(self.endpoint_field(
+                    "父母 *",
+                    PersonField::ParentParent,
+                    form.parent,
+                    form.new_parent.as_ref(),
+                    library,
+                    cx,
+                ));
+                fields.push(self.endpoint_field(
+                    "子女 *",
+                    PersonField::ParentChild,
+                    form.child,
+                    form.new_child.as_ref(),
+                    library,
+                    cx,
+                ));
                 let nature_chips: Vec<AnyElement> = ParentNature::ALL
                     .iter()
                     .map(|value| {
@@ -2885,11 +3114,32 @@ impl RelGraphApp {
                     "备注",
                     Input::new(&form.note).w_full().cleanable(true),
                 ));
-                fields.push(self.form_footer("保存亲子关系", cx));
+                fields.push(self.form_footer(
+                    if form.new_parent.is_some() || form.new_child.is_some() {
+                        "创建并关联"
+                    } else {
+                        "保存亲子关系"
+                    },
+                    cx,
+                ));
             }
             FormState::Partner(form) => {
-                fields.push(self.picker_field("伴侣一方 *", form.a, PersonField::PartnerA, library, cx));
-                fields.push(self.picker_field("另一方 *", form.b, PersonField::PartnerB, library, cx));
+                fields.push(self.endpoint_field(
+                    "伴侣一方 *",
+                    PersonField::PartnerA,
+                    form.a,
+                    form.new_a.as_ref(),
+                    library,
+                    cx,
+                ));
+                fields.push(self.endpoint_field(
+                    "另一方 *",
+                    PersonField::PartnerB,
+                    form.b,
+                    form.new_b.as_ref(),
+                    library,
+                    cx,
+                ));
                 let nature_chips: Vec<AnyElement> = PartnerNature::ALL
                     .iter()
                     .map(|value| {
@@ -2956,11 +3206,32 @@ impl RelGraphApp {
                     "备注",
                     Input::new(&form.note).w_full().cleanable(true),
                 ));
-                fields.push(self.form_footer("保存伴侣关系", cx));
+                fields.push(self.form_footer(
+                    if form.new_a.is_some() || form.new_b.is_some() {
+                        "创建并关联"
+                    } else {
+                        "保存伴侣关系"
+                    },
+                    cx,
+                ));
             }
             FormState::Relation(form) => {
-                fields.push(self.picker_field("起点 *", form.from, PersonField::RelationFrom, library, cx));
-                fields.push(self.picker_field("终点 *", form.to, PersonField::RelationTo, library, cx));
+                fields.push(self.endpoint_field(
+                    "起点 *",
+                    PersonField::RelationFrom,
+                    form.from,
+                    form.new_from.as_ref(),
+                    library,
+                    cx,
+                ));
+                fields.push(self.endpoint_field(
+                    "终点 *",
+                    PersonField::RelationTo,
+                    form.to,
+                    form.new_to.as_ref(),
+                    library,
+                    cx,
+                ));
                 let category_chips: Vec<AnyElement> = RelationCategory::ALL
                     .iter()
                     .map(|value| {
@@ -3031,7 +3302,14 @@ impl RelGraphApp {
                     "备注",
                     Input::new(&form.note).w_full().cleanable(true),
                 ));
-                fields.push(self.form_footer("保存人际关系", cx));
+                fields.push(self.form_footer(
+                    if form.new_from.is_some() || form.new_to.is_some() {
+                        "创建并关联"
+                    } else {
+                        "保存人际关系"
+                    },
+                    cx,
+                ));
             }
         }
 
@@ -3428,6 +3706,7 @@ impl RelGraphApp {
             Modal::PickPerson { field, query } => {
                 let library = library?;
                 let field = *field;
+                let can_create = self.form.as_ref().is_some_and(|form| form.is_new());
                 let query_text = query.read(cx).value().trim().to_lowercase();
                 let mut people: Vec<&relgraph_core::Person> = library
                     .people
@@ -3515,7 +3794,11 @@ impl RelGraphApp {
                             theme::INK,
                             FontWeight::SEMIBOLD,
                         ))
-                        .child(muted("请更换关键词，或先取消并新增人物。"))
+                        .child(muted(if can_create {
+                            "请更换关键词，或点击上方“新建人物并关联”。"
+                        } else {
+                            "请更换关键词，或先取消并新增人物。"
+                        }))
                         .into_any_element()
                 } else {
                     let mut list = div()
@@ -3540,6 +3823,27 @@ impl RelGraphApp {
                     .flex_col()
                     .gap(px(10.))
                     .child(Input::new(query).w_full().cleanable(true))
+                    .when(can_create, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .child(
+                                    outline_button("picker-new-person", "＋ 新建人物并关联", cx)
+                                        .w_full()
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                            this.picker_start_new(field, window, cx);
+                                        })),
+                                )
+                                .child(txt(
+                                    "不离开当前表单；填写新人物姓名后，人物与这条关系一起保存。",
+                                    10.5,
+                                    theme::MUTED,
+                                    FontWeight::NORMAL,
+                                )),
+                        )
+                    })
                     .child(list);
                 let footer = div().flex().items_center().gap(px(8.)).child(
                     ghost_button("picker-cancel", "取消").on_click(

@@ -1338,3 +1338,432 @@ fn native_dialog_runs_off_the_gpui_thread_and_applies_its_result_when_polled(cx:
         "the chosen folder should update the new-library location"
     );
 }
+
+#[gpui_kit::test]
+fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut TestAppContext) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("同时加人.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: path.clone(),
+            title: "同时加人测试".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 1),
+        StoreEvent::LibraryOpened { result: Ok(_), .. }
+    ));
+    client
+        .send(StoreRequest::Apply {
+            id: 2,
+            command: Command::CreatePerson(named_person("张三")),
+        })
+        .unwrap();
+    let anchor = match wait_store(&client, 2) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => outcome.library.people.values().next().unwrap().id,
+        other => panic!("seed person failed: {other:?}"),
+    };
+    drop(client);
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+    view.update(cx, |app, cx| app.open_library_path(path.clone(), cx))
+        .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_some() && !app.has_pending_open()
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // Select the anchor by clicking its graph node; the right detail panel
+    // must show the three round quick-add entries like the sketch.
+    let (node_x, node_y) = view.read_with(cx, |app, _| canvas_point(app, anchor)).unwrap();
+    cx.simulate_click(point(px(node_x), px(node_y)), Modifiers::default());
+    draw(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |app, _| app.selection).unwrap(),
+        Selection::Person(anchor)
+    );
+    let parent_entry = cx
+        .debug_bounds("hit-quick-add-parent")
+        .expect("quick-add parent entry should render")
+        .center();
+    let _ = cx
+        .debug_bounds("hit-quick-add-partner")
+        .expect("quick-add partner entry should render");
+    let _ = cx
+        .debug_bounds("hit-quick-add-child")
+        .expect("quick-add child entry should render");
+
+    // Clicking the parent plus opens the parent form with the anchor as child
+    // and an already-focused inline new-person name instead of an empty picker.
+    cx.simulate_click(parent_entry, Modifiers::default());
+    draw(&view, cx);
+    let (focused_parent_is_draft, initial_parent_raw) = view
+        .read_with(cx, |app, cx| {
+            let Some(FormState::Parent(form)) = app.form.as_ref() else {
+                panic!("quick-add parent should open the parent form");
+            };
+            assert_eq!(form.child, Some(anchor));
+            assert_eq!(form.parent, None);
+            assert!(form.new_parent.is_some());
+            assert!(form.new_child.is_none());
+            assert_eq!(form.read_raw(cx).new_parent.as_deref(), Some(""));
+            (form.new_parent.is_some(), form.read_raw(cx))
+        })
+        .unwrap();
+    assert!(focused_parent_is_draft);
+    assert_eq!(initial_parent_raw.parent, None);
+    cx.update(|window, cx| window.input("李四", cx));
+    let typed_parent = view
+        .read_with(cx, |app, cx| {
+            let Some(FormState::Parent(form)) = app.form.as_ref() else {
+                panic!("parent form should still be open");
+            };
+            form.new_parent.as_ref().unwrap().read(cx).value().to_string()
+        })
+        .unwrap();
+    assert_eq!(
+        typed_parent, "李四",
+        "the inline new-person input should receive typing"
+    );
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.len() == 2 && library.parent_facts.len() == 1)
+        }),
+        "saving the quick-add parent should create person and relation together; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let (parent_new_id, parent_selection) = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let new_id = library.people.keys().copied().find(|id| *id != anchor).unwrap();
+            assert_eq!(library.people[&new_id].name, "李四");
+            assert_eq!(library.people[&new_id].gender, Gender::Unknown);
+            let fact = library.parent_facts.values().next().unwrap();
+            assert_eq!(fact.parent, new_id);
+            assert_eq!(fact.child, anchor);
+            (new_id, app.selection)
+        })
+        .unwrap();
+    assert_eq!(parent_selection, Selection::Person(parent_new_id));
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 2 && app.positions.contains_key(&parent_new_id)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // Quick-add partner again starts with a new-person draft. Switching it to
+    // an existing person must clear the draft and save without creating anyone.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(anchor), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    let partner_entry = cx.debug_bounds("hit-quick-add-partner").unwrap().center();
+    cx.simulate_click(partner_entry, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Partner(form)) = app.form.as_ref() else {
+            panic!("quick-add partner should open the partner form");
+        };
+        assert_eq!(form.a, Some(anchor));
+        assert_eq!(form.b, None);
+        assert!(form.new_b.is_some());
+        assert!(form.new_a.is_none());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("pick-existing-PartnerB", cx));
+    draw(&view, cx);
+    assert!(view.read_with(cx, |app, _| app.modal.is_some()).unwrap());
+    let existing_row = cx
+        .debug_bounds(Box::leak(
+            format!("hit-picker-person-{parent_new_id}").into_boxed_str(),
+        ))
+        .expect("existing person row should be listed")
+        .center();
+    cx.simulate_click(existing_row, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Partner(form)) = app.form.as_ref() else {
+            panic!("partner form should remain open after picking an existing person");
+        };
+        assert_eq!(form.b, Some(parent_new_id));
+        assert!(
+            form.new_b.is_none(),
+            "picking existing must clear the new-person draft"
+        );
+        assert_eq!(person_count(app), 2);
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.len() == 2 && library.partner_facts.len() == 1)
+        }),
+        "saving the existing-person partner form should not create another person; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let first_partner_id = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            assert_eq!(
+                library.people.len(),
+                2,
+                "existing selection must not add a person"
+            );
+            let fact = library.partner_facts.values().next().unwrap();
+            assert!(
+                (fact.a == anchor && fact.b == parent_new_id)
+                    || (fact.a == parent_new_id && fact.b == anchor)
+            );
+            assert!(matches!(
+                app.selection,
+                Selection::Edge(edge) if edge.kind == EdgeKind::Partner
+            ));
+            fact.id
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    // With nobody selected, the toolbar relation form has both endpoints
+    // empty. Each endpoint picker can switch into inline creation without
+    // leaving the form, and both new people are committed with the partner fact.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::ClearSelection, window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("toolbar-new-relation", cx));
+    draw(&view, cx);
+    let partner_option = cx
+        .debug_bounds("hit-relation-kind-partner")
+        .expect("relation kind chooser should render")
+        .center();
+    cx.simulate_click(partner_option, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Partner(form)) = app.form.as_ref() else {
+            panic!("partner chooser should open a partner form");
+        };
+        assert_eq!(form.a, None);
+        assert_eq!(form.b, None);
+        assert!(form.new_a.is_none() && form.new_b.is_none());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("pick-PartnerA", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(
+            &app.modal,
+            Some(Modal::PickPerson {
+                field: PersonField::PartnerA,
+                ..
+            })
+        ))
+        .unwrap()
+    );
+    cx.update(|window, cx| window.click("picker-new-person", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Partner(form)) = app.form.as_ref() else {
+            panic!("form should stay open when choosing new person in picker");
+        };
+        assert!(app.modal.is_none());
+        assert_eq!(form.a, None);
+        assert!(form.new_a.is_some());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.input("赵六", cx));
+    cx.update(|window, cx| window.click("pick-PartnerB", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(
+            &app.modal,
+            Some(Modal::PickPerson {
+                field: PersonField::PartnerB,
+                ..
+            })
+        ))
+        .unwrap()
+    );
+    cx.update(|window, cx| window.click("picker-new-person", cx));
+    draw(&view, cx);
+    cx.update(|window, cx| window.input("钱七", cx));
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Partner(form)) = app.form.as_ref() else {
+            panic!("partner form should stay open with two drafts");
+        };
+        assert!(form.new_a.is_some() && form.new_b.is_some());
+        assert_eq!(form.new_a.as_ref().unwrap().read(cx).value(), "赵六");
+        assert_eq!(form.new_b.as_ref().unwrap().read(cx).value(), "钱七");
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.len() == 4 && library.partner_facts.len() == 2)
+        }),
+        "saving with two picker-created people should commit both plus the fact; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let (first_new, second_new) = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let second_partner = library
+                .partner_facts
+                .values()
+                .find(|fact| fact.id != first_partner_id)
+                .unwrap();
+            let first = library
+                .people
+                .values()
+                .find(|person| person.name == "赵六")
+                .unwrap()
+                .id;
+            let second = library
+                .people
+                .values()
+                .find(|person| person.name == "钱七")
+                .unwrap()
+                .id;
+            assert!(
+                (second_partner.a == first && second_partner.b == second)
+                    || (second_partner.a == second && second_partner.b == first)
+            );
+            assert!(matches!(
+                app.selection,
+                Selection::Edge(edge)
+                    if edge.kind == EdgeKind::Partner && edge.id == second_partner.id
+            ));
+            (first, second)
+        })
+        .unwrap();
+    assert_ne!(first_new, second_new);
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 4
+                && app.positions.contains_key(&first_new)
+                && app.positions.contains_key(&second_new)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // A relation draft kept after a failed save must not create a person.
+    // Fixing the missing label then commits "周八" and the relation together.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(anchor), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("quick-add-relation", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Relation(form)) = app.form.as_ref() else {
+            panic!("quick-add other relation should open the relation form");
+        };
+        assert_eq!(form.from, Some(anchor));
+        assert_eq!(form.to, None);
+        assert!(form.new_to.is_some());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.input("周八", cx));
+    cx.update(|window, cx| window.click("form-save", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        assert!(
+            app.form.is_some(),
+            "validation failure must keep the form and draft"
+        );
+        assert!(!app.form_submitting);
+        assert!(
+            app.form_error
+                .as_deref()
+                .is_some_and(|error| error.contains("关系标签"))
+        );
+        let library = app.library().unwrap();
+        assert_eq!(
+            library.people.len(),
+            4,
+            "failed save must not create the new person"
+        );
+        assert_eq!(library.relation_facts.len(), 0);
+    })
+    .unwrap();
+    view.update_in(cx, |app, window, cx| {
+        let Some(FormState::Relation(form)) = app.form.as_mut() else {
+            panic!("relation form should still be open");
+        };
+        assert_eq!(form.new_to.as_ref().unwrap().read(cx).value(), "周八");
+        form.label
+            .update(cx, |input, cx| input.set_value("朋友", window, cx));
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.len() == 5 && library.relation_facts.len() == 1)
+        }),
+        "fixed relation form should create its draft person and fact together; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let relation_new_id = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let newcomer = library
+                .people
+                .values()
+                .find(|person| person.name == "周八")
+                .unwrap()
+                .id;
+            let fact = library.relation_facts.values().next().unwrap();
+            assert_eq!(fact.label, "朋友");
+            assert!(
+                (fact.from == anchor && fact.to == newcomer) || (fact.from == newcomer && fact.to == anchor)
+            );
+            assert_eq!(app.selection, Selection::Person(newcomer));
+            newcomer
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 5 && app.positions.contains_key(&relation_new_id)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+}
