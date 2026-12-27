@@ -8,7 +8,19 @@ use crate::{
 
 pub const DEFAULT_LAYOUT_SEED: u64 = 0x5245_4c47_5241_5048;
 pub const NODE_RADIUS: f64 = 29.0;
-const FORCE_IDEAL_EDGE: f64 = 122.0;
+/// Relationship-network forces are tuned so family clusters stay compact:
+/// partners sit close together, children settle below their parents, and
+/// other relationships only bridge clusters without stretching the whole map.
+const FORCE_REPULSION_RADIUS: f64 = 42.0;
+const FORCE_INITIAL_ORBIT: f64 = 112.0;
+const FORCE_PARTNER_REST: f64 = 138.0;
+const FORCE_PARTNER_STIFFNESS: f64 = 0.34;
+const FORCE_PARENT_DROP: f64 = 158.0;
+const FORCE_PARENT_STIFFNESS: f64 = 0.24;
+const FORCE_RELATION_STIFFNESS: f64 = 0.12;
+const FORCE_NODE_CLEARANCE: f64 = 116.0;
+const FORCE_GRAVITY: f64 = 0.016;
+const FORCE_TEMPERATURE: f64 = 150.0;
 const FAMILY_H_GAP: f64 = 232.0;
 const FAMILY_V_GAP: f64 = 218.0;
 /// Center-to-center distance between partners inside one family unit.
@@ -117,7 +129,6 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
     }
     let index_by_id: BTreeMap<PersonId, usize> = nodes.iter().enumerate().map(|(i, id)| (*id, i)).collect();
 
-    let k = FORCE_IDEAL_EDGE;
     let mut positions = vec![Point::default(); n];
     let mut pinned = vec![false; n];
     for (i, node) in nodes.iter().enumerate() {
@@ -131,18 +142,44 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
         } else {
             let angle = std::f64::consts::TAU * (i as f64) / (n as f64);
             let jitter = 0.82 + 0.36 * hash_unit(input.seed, node.as_uuid().as_bytes());
-            let radius = k * (0.7 * (n as f64).sqrt() + 0.6) * jitter;
+            let radius = FORCE_INITIAL_ORBIT * (0.72 * (n as f64).sqrt() + 0.6) * jitter;
             positions[i] = Point::new(radius * angle.cos(), radius * angle.sin());
         }
     }
 
-    let edges: Vec<(usize, usize, f64)> = input
-        .edges
-        .iter()
-        .filter_map(|edge| {
-            let from = *index_by_id.get(&edge.from)?;
-            let to = *index_by_id.get(&edge.to)?;
-            (from != to).then_some((from, to, edge.weight.max(0.0)))
+    // Several facts can describe the same pair (for example two parent
+    // natures). They should not multiply the layout pull, so keep one force
+    // per pair and structural kind, preferring the strongest weight.
+    let mut unique: BTreeMap<(usize, usize, u8), (EdgeKind, f64)> = BTreeMap::new();
+    for edge in &input.edges {
+        let Some(&from) = index_by_id.get(&edge.from) else {
+            continue;
+        };
+        let Some(&to) = index_by_id.get(&edge.to) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        // Parent direction is semantic (parent above child); partner and
+        // other relations are mirrored so reversed facts share one spring.
+        let (key_from, key_to, group) = match edge.kind {
+            EdgeKind::Parent => (from, to, 0),
+            EdgeKind::Partner => (from.min(to), from.max(to), 1),
+            EdgeKind::Relation(_) => (from.min(to), from.max(to), 2),
+        };
+        unique
+            .entry((key_from, key_to, group))
+            .and_modify(|(_, weight)| *weight = weight.max(edge.weight.max(0.0)))
+            .or_insert((edge.kind, edge.weight.max(0.0)));
+    }
+    let forces: Vec<ForceEdge> = unique
+        .into_iter()
+        .map(|((from, to, _), (kind, weight))| ForceEdge {
+            from,
+            to,
+            kind,
+            weight,
         })
         .collect();
 
@@ -154,11 +191,13 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
         200
     };
     let mut displacement = vec![Point::default(); n];
+    let repulsion = FORCE_REPULSION_RADIUS * FORCE_REPULSION_RADIUS;
     for iteration in 0..iterations {
         displacement.fill(Point::default());
 
-        // Repulsion between every pair. n is expected to be at most a few
-        // thousand for interactive layout on a local desktop graph.
+        // Short-range repulsion between every pair. It separates branches
+        // without inflating the whole network the way a strong Coulomb force
+        // combined with weak springs would.
         for i in 0..n {
             for j in (i + 1)..n {
                 let mut delta = positions[i] - positions[j];
@@ -169,29 +208,59 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
                     distance = 0.05;
                 }
                 let unit = delta * (1.0 / distance);
-                let force = (k * k / distance).min(k * 18.0);
+                let force = (repulsion / distance).min(FORCE_REPULSION_RADIUS * 12.0);
                 displacement[i] = displacement[i] + unit * force;
                 displacement[j] = displacement[j] - unit * force;
             }
         }
 
-        // Spring attraction along visible facts.
-        for &(from, to, weight) in &edges {
-            let delta = positions[to] - positions[from];
-            let distance = delta.length().max(0.01);
-            let unit = delta * (1.0 / distance);
-            let force = (distance - k * 0.92) * 0.055 * weight;
-            displacement[from] = displacement[from] + unit * force;
-            displacement[to] = displacement[to] - unit * force;
+        // Structural and social springs. Parent links aim for a downward rest
+        // vector, which keeps generations ordered and centers a child between
+        // two parents while still allowing organic shapes for non-family ties.
+        for edge in &forces {
+            match edge.kind {
+                EdgeKind::Parent => {
+                    let rest = Point::new(0.0, FORCE_PARENT_DROP);
+                    let error = (positions[edge.to] - positions[edge.from]) - rest;
+                    let force = error * (FORCE_PARENT_STIFFNESS * edge.weight.clamp(0.2, 3.0));
+                    displacement[edge.from] = displacement[edge.from] + force;
+                    displacement[edge.to] = displacement[edge.to] - force;
+                }
+                EdgeKind::Partner => {
+                    let delta = positions[edge.to] - positions[edge.from];
+                    let distance = delta.length().max(0.01);
+                    let unit = delta * (1.0 / distance);
+                    let force = (distance - FORCE_PARTNER_REST)
+                        * FORCE_PARTNER_STIFFNESS
+                        * edge.weight.clamp(0.2, 3.0);
+                    displacement[edge.from] = displacement[edge.from] + unit * force;
+                    displacement[edge.to] = displacement[edge.to] - unit * force;
+                }
+                EdgeKind::Relation(category) => {
+                    let rest = match category {
+                        crate::model::RelationCategory::Family => 185.0,
+                        crate::model::RelationCategory::Social => 230.0,
+                        crate::model::RelationCategory::Work => 250.0,
+                        crate::model::RelationCategory::Other => 215.0,
+                    };
+                    let stiffness = FORCE_RELATION_STIFFNESS * (edge.weight / 0.6).clamp(0.35, 1.8);
+                    let delta = positions[edge.to] - positions[edge.from];
+                    let distance = delta.length().max(0.01);
+                    let unit = delta * (1.0 / distance);
+                    let force = (distance - rest) * stiffness;
+                    displacement[edge.from] = displacement[edge.from] + unit * force;
+                    displacement[edge.to] = displacement[edge.to] - unit * force;
+                }
+            }
         }
 
         // Gentle gravity keeps disconnected components near the same center.
         for i in 0..n {
-            displacement[i] = displacement[i] - positions[i] * 0.012;
+            displacement[i] = displacement[i] - positions[i] * FORCE_GRAVITY;
         }
 
         let progress = iteration as f64 / iterations.max(1) as f64;
-        let temperature = k * (1.15 * (1.0 - progress).powf(1.25) + 0.018);
+        let temperature = FORCE_TEMPERATURE * ((1.0 - progress).powf(1.3) + 0.022);
         for i in 0..n {
             if pinned[i] {
                 continue;
@@ -202,14 +271,32 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
                 positions[i] = positions[i] + displacement[i] * (step / length);
             }
         }
+        resolve_force_collisions(&mut positions, &pinned, input.seed, iteration, 1.0);
     }
 
-    // Center the result around the world origin, unless a user pin fixes the
-    // coordinate frame.
+    // A final relaxation removes any residual label/node collisions without
+    // changing the overall arrangement of the converged layout.
+    for pass in 0..18 {
+        resolve_force_collisions(&mut positions, &pinned, input.seed, 0x4000 + pass, 0.5);
+    }
+
+    // Center the compact result around the world origin, unless a user pin
+    // fixes the coordinate frame.
     if !pinned.iter().any(|is_pinned| *is_pinned) {
-        let mean = positions.iter().fold(Point::default(), |acc, p| acc + *p) * (1.0 / n as f64);
+        let (min_x, max_x, min_y, max_y) = positions.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY),
+            |(min_x, max_x, min_y, max_y), point| {
+                (
+                    min_x.min(point.x),
+                    max_x.max(point.x),
+                    min_y.min(point.y),
+                    max_y.max(point.y),
+                )
+            },
+        );
+        let center = Point::new((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
         for position in &mut positions {
-            *position = *position - mean;
+            *position = *position - center;
         }
     }
 
@@ -225,6 +312,49 @@ fn layout_force(input: &LayoutInput) -> BTreeMap<PersonId, Point> {
             (id, safe)
         })
         .collect()
+}
+
+struct ForceEdge {
+    from: usize,
+    to: usize,
+    kind: EdgeKind,
+    weight: f64,
+}
+
+fn resolve_force_collisions(positions: &mut [Point], pinned: &[bool], seed: u64, round: usize, factor: f64) {
+    for i in 0..positions.len() {
+        for j in (i + 1)..positions.len() {
+            if pinned[i] && pinned[j] {
+                continue;
+            }
+            let mut delta = positions[i] - positions[j];
+            let mut distance = delta.length();
+            if distance >= FORCE_NODE_CLEARANCE {
+                continue;
+            }
+            if distance < 0.01 {
+                let angle =
+                    std::f64::consts::TAU * hash_unit(seed ^ 0x51a7, &[i as u8, j as u8, round as u8]);
+                delta = Point::new(angle.cos() * 0.05, angle.sin() * 0.05);
+                distance = 0.05;
+            }
+            let unit = delta * (1.0 / distance);
+            let overlap = (FORCE_NODE_CLEARANCE - distance) * factor;
+            match (pinned[i], pinned[j]) {
+                (false, false) => {
+                    positions[i] = positions[i] + unit * (overlap * 0.5);
+                    positions[j] = positions[j] - unit * (overlap * 0.5);
+                }
+                (false, true) => {
+                    positions[i] = positions[i] + unit * overlap;
+                }
+                (true, false) => {
+                    positions[j] = positions[j] - unit * overlap;
+                }
+                (true, true) => {}
+            }
+        }
+    }
 }
 
 /// Tidy family-tree layout for ordinary pedigrees.
@@ -1291,5 +1421,81 @@ mod tests {
         assert!(bounds.min.x < -60.0);
         assert!(bounds.max.y > 100.0);
         assert!(content_bounds(&[], &positions).is_none());
+    }
+
+    #[test]
+    fn force_layout_keeps_family_clusters_ordered_and_separated() {
+        // Grandparents → two adult children (each with a partner), grandchildren
+        // below, plus a lighter social/work bridge for one outsider.
+        let p = ids(&[
+            "祖父", "祖母", "父亲", "母亲", "姑姑", "姑父", "孩子", "女儿", "朋友",
+        ]);
+        let mut edges = Vec::new();
+        parent(&mut edges, p[0], p[2]);
+        parent(&mut edges, p[1], p[2]);
+        parent(&mut edges, p[0], p[4]);
+        parent(&mut edges, p[1], p[4]);
+        parent(&mut edges, p[2], p[6]);
+        parent(&mut edges, p[3], p[6]);
+        parent(&mut edges, p[2], p[7]);
+        parent(&mut edges, p[3], p[7]);
+        partner(&mut edges, p[0], p[1]);
+        partner(&mut edges, p[2], p[3]);
+        partner(&mut edges, p[4], p[5]);
+        edges.push(LayoutEdge {
+            from: p[6],
+            to: p[8],
+            kind: EdgeKind::Relation(crate::model::RelationCategory::Social),
+            weight: 0.6,
+        });
+        edges.push(LayoutEdge {
+            from: p[4],
+            to: p[8],
+            kind: EdgeKind::Relation(crate::model::RelationCategory::Work),
+            weight: 0.6,
+        });
+        let input = LayoutInput {
+            nodes: p.clone(),
+            edges,
+            pinned: BTreeMap::new(),
+            previous: BTreeMap::new(),
+            seed: DEFAULT_LAYOUT_SEED,
+        };
+        let positions = layout(LayoutKind::Force, &input);
+        let at = |index: usize| positions[&p[index]];
+        let min_distance = p
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| p.iter().skip(i + 1).map(move |b| (a, b)))
+            .map(|(a, b)| positions[a].distance(positions[b]))
+            .fold(f64::INFINITY, f64::min);
+        let min_x = p.iter().map(|id| positions[id].x).fold(f64::INFINITY, f64::min);
+        let max_x = p
+            .iter()
+            .map(|id| positions[id].x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = p.iter().map(|id| positions[id].y).fold(f64::INFINITY, f64::min);
+        let max_y = p
+            .iter()
+            .map(|id| positions[id].y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(min_distance >= 110.0, "minimum node distance {min_distance:.1}");
+        for (parent_idx, child_idx) in [(0, 2), (1, 2), (0, 4), (1, 4), (2, 6), (3, 6), (2, 7), (3, 7)] {
+            assert!(
+                at(child_idx).y - at(parent_idx).y > 70.0,
+                "child {child_idx} should sit below parent {parent_idx}: {:?} -> {:?}",
+                at(parent_idx),
+                at(child_idx)
+            );
+        }
+        for (a, b) in [(0, 1), (2, 3), (4, 5)] {
+            assert!(
+                at(a).distance(at(b)) < 260.0,
+                "partners {a}/{b} drifted apart: {:.1}",
+                at(a).distance(at(b))
+            );
+        }
+        assert!(max_x - min_x < 1250.0, "layout too wide: {:.1}", max_x - min_x);
+        assert!(max_y - min_y < 950.0, "layout too tall: {:.1}", max_y - min_y);
     }
 }

@@ -2445,3 +2445,103 @@ fn parent_form_adds_two_parents_optional_partner_and_completes_single_parent(cx:
     );
     draw(&view, cx);
 }
+
+#[gpui_kit::test]
+fn relationship_network_is_compact_shows_full_names_and_hides_idle_edge_labels(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let sample_root = temp.path().join("samples");
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    view.update_in(cx, |app, _window, _cx| app.sample_root = sample_root)
+        .unwrap();
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("welcome-open-sample", cx));
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_some() && !app.has_pending_open() && app.pending.is_empty()
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    view.update_in(cx, |app, _window, cx| {
+        app.change_layout_kind(LayoutKind::Force, cx);
+    })
+    .unwrap();
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+
+    let (scale, people, geometry) = view
+        .read_with(cx, |app, _| {
+            let geometry = app.geometry();
+            let people: Vec<_> = app.library().unwrap().people.values().cloned().collect();
+            (app.viewport.scale, people, geometry)
+        })
+        .unwrap();
+    assert!(
+        scale >= 0.55,
+        "the 9-person relationship network should fit compactly, got {scale:.3}"
+    );
+    for (index, node) in geometry.nodes.iter().enumerate() {
+        for other in &geometry.nodes[index + 1..] {
+            assert!(
+                node.center.distance(other.center) >= 110.0,
+                "relationship-network nodes overlap: {:?} vs {:?}",
+                node.center,
+                other.center
+            );
+        }
+    }
+    let positions: std::collections::BTreeMap<PersonId, WorldPoint> =
+        geometry.nodes.iter().map(|node| (node.id, node.center)).collect();
+    let library = view
+        .read_with(cx, |app, _| app.library().unwrap().clone())
+        .unwrap();
+    for fact in library.parent_facts.values() {
+        assert!(
+            positions[&fact.child].y > positions[&fact.parent].y + 65.0,
+            "child should render below parent in the relationship network"
+        );
+    }
+    for fact in library.partner_facts.values() {
+        assert!(
+            positions[&fact.a].distance(positions[&fact.b]) < 260.0,
+            "partners should stay close in the relationship network"
+        );
+    }
+    for person in &people {
+        let selector: &'static str = Box::leak(format!("graph-name-{}", person.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "full name label for {} should be visible at fit zoom",
+            person.name
+        );
+    }
+    for edge in &geometry.edges {
+        let selector: &'static str =
+            Box::leak(format!("graph-edge-label-{:?}-{}", edge.kind, edge.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "idle relationship-network edges must not render label pills"
+        );
+    }
+
+    let selected_edge = geometry
+        .edges
+        .iter()
+        .find(|edge| edge.kind == EdgeKind::Partner)
+        .expect("sample has a partner edge")
+        .edge_ref();
+    view.update_in(cx, |app, _window, cx| {
+        app.change_selection(Selection::Edge(selected_edge), false, cx);
+    })
+    .unwrap();
+    draw(&view, cx);
+    let selected_label: &'static str =
+        Box::leak(format!("graph-edge-label-{:?}-{}", selected_edge.kind, selected_edge.id).into_boxed_str());
+    assert!(
+        cx.debug_bounds(selected_label).is_some(),
+        "the selected relationship should show its label"
+    );
+}

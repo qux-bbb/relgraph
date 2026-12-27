@@ -2164,6 +2164,162 @@ fn welcome_feature(index: &'static str, title: &'static str, description: &'stat
         .child(txt(description, 11.5, theme::MUTED, FontWeight::NORMAL))
 }
 
+fn graph_text_width(content: &str, font_size: f32) -> f32 {
+    content
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                font_size * 0.62
+            } else {
+                font_size
+            }
+        })
+        .sum()
+}
+
+fn graph_label_bounds(
+    person: &relgraph_core::Person,
+    sx: f32,
+    radius: f32,
+    sy: f32,
+    name_size: f32,
+    show_meta: bool,
+) -> (f32, f32, f32, f32) {
+    let meta = format!("{} · {}", person.gender.label_zh(), person_lifespan(person));
+    let name_width = graph_text_width(&person.name, name_size) + 12.0;
+    let meta_width = if show_meta {
+        graph_text_width(&meta, 10.0) + 10.0
+    } else {
+        0.0
+    };
+    let width = name_width.max(meta_width).clamp(30.0, 176.0);
+    let height = if show_meta { 37.0 } else { 20.0 };
+    (sx - width * 0.5, sy + radius + 3.0, width, height)
+}
+
+fn graph_label_boxes_overlap(
+    (ax, ay, aw, ah): (f32, f32, f32, f32),
+    (bx, by, bw, bh): (f32, f32, f32, f32),
+) -> bool {
+    const GAP: f32 = 2.0;
+    ax < bx + bw + GAP && bx < ax + aw + GAP && ay < by + bh + GAP && by < ay + ah + GAP
+}
+
+fn graph_legend_swatch(kind: EdgeKind, color: u32) -> Div {
+    let bar = |width: f32, height: f32| div().w(px(width)).h(px(height)).rounded_full().bg(rgb(color));
+    match kind {
+        EdgeKind::Parent => div()
+            .w(px(17.))
+            .h(px(8.))
+            .flex()
+            .items_center()
+            .child(bar(17., 2.)),
+        EdgeKind::Partner => div()
+            .w(px(17.))
+            .h(px(8.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(2.4))
+            .child(bar(17., 1.5))
+            .child(bar(17., 1.5)),
+        EdgeKind::Relation(category) => {
+            let widths: &[f32] = match category {
+                RelationCategory::Family => &[5.0, 5.0, 5.0],
+                RelationCategory::Social => &[2.6, 2.6, 2.6, 2.6, 2.6],
+                RelationCategory::Work => &[6.5, 2.0, 6.5],
+                RelationCategory::Other => &[3.5, 3.5, 3.5, 3.5],
+            };
+            div()
+                .w(px(17.))
+                .h(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(1.))
+                .children(widths.iter().map(|width| bar(*width, 1.7)))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn graph_person_label(
+    person: &relgraph_core::Person,
+    is_selected: bool,
+    is_hovered: bool,
+    family_tree: bool,
+    alpha: f32,
+    show_meta: bool,
+    sx: f32,
+    sy: f32,
+    radius: f32,
+    name_size: f32,
+) -> Div {
+    let id = person.id;
+    let name_bg = if is_selected || is_hovered {
+        0.96
+    } else if family_tree {
+        0.86
+    } else {
+        0.84
+    };
+    let meta_bg = if is_selected || is_hovered {
+        0.90
+    } else if family_tree {
+        0.78
+    } else {
+        0.82
+    };
+    let name_color = if is_selected {
+        theme::PRIMARY_STRONG
+    } else {
+        theme::INK
+    };
+    let mut label = div()
+        .debug_selector(move || format!("graph-name-{id}"))
+        .absolute()
+        .left(px(sx - 86.0))
+        .top(px(sy + radius + 4.0))
+        .w(px(172.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(1.))
+        .opacity(alpha)
+        .child(
+            div()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(6.))
+                .bg(rgb(theme::CARD).opacity(name_bg))
+                .child(txt(
+                    person.name.clone(),
+                    name_size,
+                    name_color,
+                    if is_selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::SEMIBOLD
+                    },
+                )),
+        );
+    if show_meta {
+        label = label.child(
+            div()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(5.))
+                .bg(rgb(theme::CARD).opacity(meta_bg))
+                .child(txt(
+                    format!("{} · {}", person.gender.label_zh(), person_lifespan(person)),
+                    10.0,
+                    theme::MUTED,
+                    FontWeight::NORMAL,
+                )),
+        );
+    }
+    label
+}
+
 impl RelGraphApp {
     fn render_graph(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(library) = self.library() else {
@@ -2181,6 +2337,7 @@ impl RelGraphApp {
         let paint_data = GraphPaintData {
             geometry: geometry.clone(),
             viewport,
+            layout_kind: self.layout_kind,
             selection: self.selection,
             hover: self.hover,
             layout_pending,
@@ -2251,7 +2408,6 @@ impl RelGraphApp {
                 continue;
             };
             let is_selected = selected_node == Some(node.id);
-            let is_hovered = matches!(self.hover, Some(HitTarget::Node(id)) if id == node.id);
             let is_neighbor = neighbors.contains(&node.id);
             let dim = match self.selection {
                 Selection::Person(_) => !is_selected && !is_neighbor,
@@ -2292,63 +2448,81 @@ impl RelGraphApp {
                         )),
                 );
             }
-            let show_name = is_selected || is_hovered || is_neighbor || scale >= 0.55;
-            if show_name {
-                let show_meta = radius >= 11.0 && (is_selected || is_hovered || scale >= 0.78);
-                let meta = format!("{} · {}", person.gender.label_zh(), person_lifespan(person));
-                let name_color = if is_selected {
-                    theme::PRIMARY_STRONG
-                } else {
-                    theme::INK
-                };
-                let mut label = div()
-                    .absolute()
-                    .left(px(sx - 86.0))
-                    .top(px(sy + radius + 4.0))
-                    .w(px(172.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(1.))
-                    .opacity(alpha)
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme::CARD).opacity(if is_selected || is_hovered {
-                                0.94
-                            } else if family_tree {
-                                0.86
-                            } else {
-                                0.0
-                            }))
-                            .child(txt(
-                                person.name.clone(),
-                                if is_selected { 13.5 } else { 12.5 },
-                                name_color,
-                                if is_selected {
-                                    FontWeight::BOLD
-                                } else {
-                                    FontWeight::SEMIBOLD
-                                },
-                            )),
-                    );
-                if show_meta {
-                    label = label.child(
-                        div()
-                            .px(px(5.))
-                            .rounded(px(5.))
-                            .bg(rgb(theme::CARD).opacity(if is_selected || is_hovered {
-                                0.82
-                            } else if family_tree {
-                                0.78
-                            } else {
-                                0.0
-                            }))
-                            .child(txt(meta, 10.0, theme::MUTED, FontWeight::NORMAL)),
-                    );
+        }
+
+        // Names sit above every painted node. Required labels (selection,
+        // hover, neighbors, selected-edge endpoints) go first; other labels
+        // are placed greedily only when they do not collide, so the compact
+        // network stays readable instead of hiding all names at overview.
+        let mut placed_labels: Vec<(f32, f32, f32, f32)> = Vec::new();
+        for required_pass in [true, false] {
+            for node in &geometry.nodes {
+                let screen = viewport.world_to_screen(node.center);
+                if screen.x < -180.0
+                    || screen.y < -130.0
+                    || screen.x > f64::from(graph_width) + 180.0
+                    || screen.y > f64::from(graph_height) + 130.0
+                {
+                    continue;
                 }
-                graph = graph.child(label);
+                let Some(person) = library.people.get(&node.id) else {
+                    continue;
+                };
+                let is_selected = selected_node == Some(node.id);
+                let is_hovered = matches!(self.hover, Some(HitTarget::Node(id)) if id == node.id);
+                let is_neighbor = neighbors.contains(&node.id);
+                let required = is_selected
+                    || is_hovered
+                    || is_neighbor
+                    || selected_edge_endpoints.is_some_and(|(from, to)| node.id == from || node.id == to);
+                if required != required_pass {
+                    continue;
+                }
+                let name_allowed = required || if family_tree { scale >= 0.55 } else { scale >= 0.40 };
+                if !name_allowed {
+                    continue;
+                }
+                let dim = match self.selection {
+                    Selection::Person(_) => !is_selected && !is_neighbor,
+                    Selection::Edge(_) => {
+                        selected_edge_endpoints.is_some_and(|(from, to)| node.id != from && node.id != to)
+                    }
+                    Selection::None => false,
+                };
+                if dim && !required {
+                    continue;
+                }
+                let alpha = if dim { 0.32 } else { 1.0 };
+                let mut radius = (node.radius * viewport.scale).max(3.5) as f32;
+                if is_selected {
+                    radius *= 1.08;
+                }
+                let sx = screen.x as f32;
+                let sy = screen.y as f32;
+                let name_size = if is_selected { 13.5 } else { 12.5 };
+                let show_meta = (is_selected || is_hovered)
+                    || (radius >= 11.0 && scale >= if family_tree { 0.78 } else { 1.20 });
+                let bounds = graph_label_bounds(person, sx, radius, sy, name_size, show_meta);
+                if !required
+                    && placed_labels
+                        .iter()
+                        .any(|placed| graph_label_boxes_overlap(*placed, bounds))
+                {
+                    continue;
+                }
+                placed_labels.push(bounds);
+                graph = graph.child(graph_person_label(
+                    person,
+                    is_selected,
+                    is_hovered,
+                    family_tree,
+                    alpha,
+                    show_meta,
+                    sx,
+                    sy,
+                    radius,
+                    name_size,
+                ));
             }
         }
 
@@ -2369,7 +2543,11 @@ impl RelGraphApp {
             // “亲子/婚姻” pills appear only while hovered or selected. Other
             // relation labels remain visible as before.
             let quiet_family_edge = family_tree && matches!(edge.kind, EdgeKind::Parent | EdgeKind::Partner);
-            let show_label = is_selected || is_hovered || (scale >= 0.76 && !quiet_family_edge);
+            // The relationship network keeps the overview quiet: generic
+            // facts are labeled on hover/selection (details stay in the side
+            // panel). The family tree keeps its existing label threshold.
+            let show_label =
+                is_selected || is_hovered || (family_tree && scale >= 0.76 && !quiet_family_edge);
             if !show_label {
                 continue;
             }
@@ -2402,6 +2580,9 @@ impl RelGraphApp {
             };
             graph = graph.child(
                 div()
+                    .debug_selector({
+                        move || format!("graph-edge-label-{:?}-{}", edge_ref.kind, edge_ref.id)
+                    })
                     .absolute()
                     .left(px(anchor.x as f32 - width * 0.5))
                     .top(px(anchor.y as f32 - 10.0))
@@ -2576,12 +2757,12 @@ impl RelGraphApp {
 
         if !geometry.nodes.is_empty() {
             let legend_items = [
-                ("亲子", theme::PARENT_EDGE),
-                ("伴侣", theme::CLAY),
-                ("亲属", 0x8c7254),
-                ("社交", theme::AMBER),
-                ("工作", theme::VIOLET),
-                ("其他", 0x91889a),
+                ("亲子", EdgeKind::Parent),
+                ("伴侣", EdgeKind::Partner),
+                ("亲属", EdgeKind::Relation(RelationCategory::Family)),
+                ("社交", EdgeKind::Relation(RelationCategory::Social)),
+                ("工作", EdgeKind::Relation(RelationCategory::Work)),
+                ("其他", EdgeKind::Relation(RelationCategory::Other)),
             ];
             graph = graph.child(
                 div()
@@ -2597,12 +2778,13 @@ impl RelGraphApp {
                     .bg(rgb(theme::CARD).opacity(0.9))
                     .border_1()
                     .border_color(rgb(theme::BORDER_SOFT))
-                    .children(legend_items.into_iter().map(|(label, color)| {
+                    .children(legend_items.into_iter().map(|(label, kind)| {
+                        let color = super::paint::edge_color(kind);
                         div()
                             .flex()
                             .items_center()
                             .gap(px(5.))
-                            .child(div().w(px(13.)).h(px(2.)).rounded(px(1.)).bg(rgb(color)))
+                            .child(graph_legend_swatch(kind, color))
                             .child(txt(label, 10.0, theme::MUTED, FontWeight::MEDIUM))
                     })),
             );
