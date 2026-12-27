@@ -1616,6 +1616,10 @@ impl RelGraphApp {
                 .border_color(rgb(fg))
                 .child(txt(glyph, 18., fg, FontWeight::MEDIUM))
         };
+        let recorded_parents: std::collections::BTreeSet<PersonId> =
+            parents.iter().map(|fact| fact.parent).collect();
+        let sole_parent = (recorded_parents.len() == 1)
+            .then(|| *recorded_parents.iter().next().expect("one recorded parent"));
         let quick_card = div()
             .flex()
             .flex_col()
@@ -1762,15 +1766,31 @@ impl RelGraphApp {
                             .child(txt("子女", 11., theme::PRIMARY, FontWeight::SEMIBOLD)),
                     ),
             )
-            .child(
-                div().flex().justify_center().child(
-                    ghost_button("quick-add-relation", "＋ 其他关系")
-                        .small()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.quick_add_relation(id, window, cx);
-                        })),
-                ),
-            );
+            .child({
+                let mut footer = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(
+                        ghost_button("quick-add-relation", "＋ 其他关系")
+                            .small()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.quick_add_relation(id, window, cx);
+                            })),
+                    );
+                if let Some(existing_parent) = sole_parent {
+                    footer = footer.child(
+                        ghost_button("quick-complete-parent", "＋ 补全另一位家长")
+                            .small()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.complete_second_parent(id, existing_parent, window, cx);
+                            })),
+                    );
+                }
+                footer
+            });
         let relations_block = div().flex().flex_col().gap(px(10.)).child(
             div()
                 .flex()
@@ -2837,6 +2857,52 @@ impl RelGraphApp {
             )
     }
 
+    fn locked_person_field(
+        &self,
+        label: &'static str,
+        id: PersonId,
+        library: &Library,
+        hint: &'static str,
+    ) -> Div {
+        let person = library.person(id);
+        let preview = if let Some(person) = person {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w(px(0.))
+                .child(avatar(&initial_of(&person.name), theme::avatar_palette(id), 24.))
+                .child(txt(person.name.clone(), 12.5, theme::INK, FontWeight::SEMIBOLD))
+                .child(tag("已记录", theme::CHIP_BG, theme::INK_SOFT))
+        } else {
+            div().child(muted("已记录的人物不存在"))
+        };
+        form_field(
+            label,
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .w_full()
+                .h(px(38.))
+                .px(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(theme::FIELD_BG))
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .debug_selector(move || {
+                    if label.starts_with('父') {
+                        "locked-first-parent".into()
+                    } else {
+                        "locked-child".into()
+                    }
+                })
+                .child(preview)
+                .child(txt(hint, 10., theme::FAINT, FontWeight::NORMAL)),
+        )
+    }
+
     fn endpoint_field(
         &self,
         label: &'static str,
@@ -3118,7 +3184,7 @@ impl RelGraphApp {
                 "姓名是唯一必填项。日期可以只写到年（YYYY）或月（YYYY-MM），不确定时留空；别名用逗号分隔。"
             }
             FormState::Parent(_) => {
-                "可选择已有的人物，也可直接为任一方填写新人物姓名；新人物会与亲子关系一起保存。同一对人物可以记录多种亲子性质，系统会拒绝形成亲子环的改动。"
+                "可选择已有或直接为任一方、双方填写新人物资料；父母二可选，同一对人物可以记录多种亲子性质。系统会拒绝父母重复、父母子女相同或形成亲子环的改动；勾选“同时记录为伴侣”时还会一同保存伴侣事实。"
             }
             FormState::Partner(_) => {
                 "可选择已有或直接新建一方、双方人物；新人物随伴侣关系一起保存。状态为“持续”时请不要填写结束日期。"
@@ -3214,22 +3280,156 @@ impl RelGraphApp {
                 fields.push(self.form_footer("保存人物", cx));
             }
             FormState::Parent(form) => {
-                fields.push(self.endpoint_field(
-                    "父母 *",
-                    PersonField::ParentParent,
-                    form.parent,
-                    form.new_parent.as_ref(),
-                    library,
-                    cx,
-                ));
-                fields.push(self.endpoint_field(
-                    "子女 *",
-                    PersonField::ParentChild,
-                    form.child,
-                    form.new_child.as_ref(),
-                    library,
-                    cx,
-                ));
+                if form.edit.is_some() {
+                    fields.push(self.endpoint_field(
+                        "父母 *",
+                        PersonField::ParentParent,
+                        form.parent,
+                        form.new_parent.as_ref(),
+                        library,
+                        cx,
+                    ));
+                } else {
+                    if form.existing_parent_locked {
+                        if let Some(parent) = form.parent {
+                            fields.push(self.locked_person_field(
+                                "父母一（已记录）",
+                                parent,
+                                library,
+                                "不重复保存",
+                            ));
+                        }
+                    } else {
+                        fields.push(self.endpoint_field(
+                            "父母一 *",
+                            PersonField::ParentParent,
+                            form.parent,
+                            form.new_parent.as_ref(),
+                            library,
+                            cx,
+                        ));
+                    }
+                    let second_active = form.second_parent.is_some() || form.new_second_parent.is_some();
+                    if second_active {
+                        fields.push(self.endpoint_field(
+                            "父母二（可选）",
+                            PersonField::ParentSecond,
+                            form.second_parent,
+                            form.new_second_parent.as_ref(),
+                            library,
+                            cx,
+                        ));
+                        if !form.existing_parent_locked {
+                            fields.push(
+                                div().flex().justify_end().child(
+                                    ghost_button("parent-remove-second", "移除父母二")
+                                        .small()
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                            if let Some(FormState::Parent(form)) = this.form.as_mut() {
+                                                form.second_parent = None;
+                                                form.new_second_parent = None;
+                                                form.add_partner = false;
+                                            }
+                                            this.form_error = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                            );
+                        }
+                        let add_partner = form.add_partner;
+                        fields.push(
+                            div().child(
+                                div()
+                                    .id("parent-add-partner")
+                                    .debug_selector(|| "hit-parent-add-partner".into())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .p(px(8.))
+                                    .rounded(px(10.))
+                                    .bg(rgb(if add_partner {
+                                        theme::PRIMARY_SOFT
+                                    } else {
+                                        theme::CARD
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(if add_partner {
+                                        theme::PRIMARY_LINE
+                                    } else {
+                                        theme::BORDER
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        if let Some(FormState::Parent(form)) = this.form.as_mut() {
+                                            form.add_partner = !form.add_partner;
+                                        }
+                                        this.form_error = None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(16.))
+                                            .rounded(px(4.))
+                                            .bg(rgb(if add_partner { theme::PRIMARY } else { theme::CARD }))
+                                            .border_1()
+                                            .border_color(rgb(if add_partner {
+                                                theme::PRIMARY
+                                            } else {
+                                                theme::BORDER
+                                            }))
+                                            .child(txt(
+                                                if add_partner { "✓" } else { "" },
+                                                11.,
+                                                0xffffff,
+                                                FontWeight::BOLD,
+                                            )),
+                                    )
+                                    .child(txt(
+                                        "同时记录这两位父母为伴侣（可选）",
+                                        11.5,
+                                        theme::INK,
+                                        FontWeight::MEDIUM,
+                                    )),
+                            ),
+                        );
+                        if add_partner {
+                            fields.push(txt(
+                                "将以“婚姻 / 持续”记录伴侣关系，保存后可在关系详情中调整。",
+                                10.,
+                                theme::MUTED,
+                                FontWeight::NORMAL,
+                            ));
+                        }
+                    } else if !form.existing_parent_locked {
+                        fields.push(
+                            div().flex().justify_start().child(
+                                outline_button("parent-add-second", "＋ 添加另一位父母（可选）", cx)
+                                    .small()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.activate_draft(PersonField::ParentSecond, window, cx);
+                                    })),
+                            ),
+                        );
+                    }
+                }
+                if form.existing_parent_locked {
+                    if let Some(child) = form.child {
+                        fields.push(self.locked_person_field("子女（已记录）", child, library, "将添加父母"));
+                    }
+                } else {
+                    fields.push(self.endpoint_field(
+                        "子女 *",
+                        PersonField::ParentChild,
+                        form.child,
+                        form.new_child.as_ref(),
+                        library,
+                        cx,
+                    ));
+                }
                 let nature_chips: Vec<AnyElement> = ParentNature::ALL
                     .iter()
                     .map(|value| {
@@ -3257,7 +3457,10 @@ impl RelGraphApp {
                     Input::new(&form.note).w_full().cleanable(true),
                 ));
                 fields.push(self.form_footer(
-                    if form.new_parent.is_some() || form.new_child.is_some() {
+                    if form.new_parent.is_some()
+                        || form.new_second_parent.is_some()
+                        || form.new_child.is_some()
+                    {
                         "创建并关联"
                     } else {
                         "保存亲子关系"
@@ -3484,6 +3687,7 @@ impl RelGraphApp {
 fn person_field_label(field: PersonField) -> &'static str {
     match field {
         PersonField::ParentParent => "父母",
+        PersonField::ParentSecond => "另一位父母",
         PersonField::ParentChild => "子女",
         PersonField::PartnerA => "伴侣一方",
         PersonField::PartnerB => "另一方",

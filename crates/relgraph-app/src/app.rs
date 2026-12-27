@@ -141,6 +141,11 @@ pub(super) enum AfterSave {
     },
     /// A new relationship whose form also created one or both endpoints.
     NewPeopleAndFact,
+    /// A new parent group; after saving, select the child so both parents can
+    /// be seen together.
+    ParentGroup {
+        child: Option<PersonId>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +173,7 @@ pub(super) enum DragState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PersonField {
     ParentParent,
+    ParentSecond,
     ParentChild,
     PartnerA,
     PartnerB,
@@ -291,21 +297,28 @@ pub(super) struct DraftPersonForm {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ParentRaw {
     pub parent: Option<PersonId>,
+    pub second_parent: Option<PersonId>,
     pub child: Option<PersonId>,
     pub new_parent: Option<DraftPersonRaw>,
+    pub new_second_parent: Option<DraftPersonRaw>,
     pub new_child: Option<DraftPersonRaw>,
     pub nature: ParentNature,
     pub note: String,
+    pub add_partner: bool,
 }
 
 pub(super) struct ParentForm {
     pub edit: Option<FactId>,
     pub parent: Option<PersonId>,
+    pub second_parent: Option<PersonId>,
     pub child: Option<PersonId>,
     pub new_parent: Option<DraftPersonForm>,
+    pub new_second_parent: Option<DraftPersonForm>,
     pub new_child: Option<DraftPersonForm>,
     pub nature: ParentNature,
     pub note: Entity<InputState>,
+    pub existing_parent_locked: bool,
+    pub add_partner: bool,
     pub initial: ParentRaw,
 }
 

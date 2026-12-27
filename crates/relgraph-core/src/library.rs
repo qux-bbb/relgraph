@@ -109,6 +109,31 @@ pub enum NewRelationship {
         period: Period,
         note: String,
     },
+    /// Create a child together with one or two parents. A parent whose fact
+    /// is already recorded may be passed with `record_fact = false` as
+    /// context for the second parent and the optional partner fact.
+    Parents {
+        first: Box<NewParentLink>,
+        second: Option<Box<NewParentLink>>,
+        child: PersonRef,
+        partner: Option<Box<NewParentsPartner>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewParentLink {
+    pub parent: PersonRef,
+    pub record_fact: bool,
+    pub nature: ParentNature,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewParentsPartner {
+    pub nature: PartnerNature,
+    pub status: PartnerStatus,
+    pub period: Period,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -667,6 +692,99 @@ impl Library {
                     next.relation_facts.insert(id, fact.clone());
                     changes.upsert_relations.push(fact);
                 }
+                NewRelationship::Parents {
+                    first,
+                    second,
+                    child,
+                    partner,
+                } => {
+                    if partner.is_some() && second.is_none() {
+                        return Err(DomainError::validation("同时记录伴侣关系时需要填写两位父母"));
+                    }
+                    if !first.record_fact
+                        && second.as_ref().is_none_or(|entry| !entry.record_fact)
+                        && partner.is_none()
+                    {
+                        return Err(DomainError::validation("没有可保存的父母或伴侣关系"));
+                    }
+                    if !first.record_fact && matches!(&first.parent, PersonRef::New(_)) {
+                        return Err(DomainError::validation("未新增亲子事实的父母只能引用已有人物"));
+                    }
+                    if let Some(entry) = &second
+                        && !entry.record_fact
+                        && matches!(&entry.parent, PersonRef::New(_))
+                    {
+                        return Err(DomainError::validation("未新增亲子事实的父母只能引用已有人物"));
+                    }
+                    let first_id = resolve_person_ref(&mut next, &mut changes, first.parent, now)?;
+                    let second_info = match second {
+                        Some(entry) => {
+                            let id = resolve_person_ref(&mut next, &mut changes, entry.parent, now)?;
+                            Some((id, entry.record_fact, entry.nature, entry.note))
+                        }
+                        None => None,
+                    };
+                    let child_id = resolve_person_ref(&mut next, &mut changes, child, now)?;
+                    if let Some((second_id, ..)) = &second_info
+                        && *second_id == first_id
+                    {
+                        return Err(DomainError::validation("父母一和父母二不能是同一个人"));
+                    }
+                    if child_id == first_id
+                        || second_info
+                            .as_ref()
+                            .is_some_and(|(second_id, ..)| *second_id == child_id)
+                    {
+                        return Err(DomainError::validation("父母与子女不能是同一个人"));
+                    }
+                    if first.record_fact {
+                        add_parent_fact(
+                            &mut next,
+                            &mut changes,
+                            first_id,
+                            child_id,
+                            first.nature,
+                            first.note,
+                            now,
+                        )?;
+                    }
+                    if let Some((second_id, true, nature, note)) = second_info.as_ref() {
+                        add_parent_fact(
+                            &mut next,
+                            &mut changes,
+                            *second_id,
+                            child_id,
+                            *nature,
+                            note.clone(),
+                            now,
+                        )?;
+                    }
+                    if let Some(partner) = partner {
+                        let second_id = second_info
+                            .as_ref()
+                            .map(|(id, ..)| *id)
+                            .ok_or_else(|| DomainError::validation("同时记录伴侣关系时需要填写两位父母"))?;
+                        let mut id = FactId::new();
+                        while next.partner_facts.contains_key(&id) {
+                            id = FactId::new();
+                        }
+                        let fact = prepare_partner(
+                            id,
+                            PartnerInput {
+                                a: first_id,
+                                b: second_id,
+                                nature: partner.nature,
+                                status: partner.status,
+                                period: partner.period,
+                                note: partner.note,
+                            },
+                            now,
+                            now,
+                        )?;
+                        next.partner_facts.insert(id, fact.clone());
+                        changes.upsert_partners.push(fact);
+                    }
+                }
             },
             Command::UpdateRelation { id, input } => {
                 let old = next
@@ -751,6 +869,35 @@ fn resolve_person_ref(
             Ok(id)
         }
     }
+}
+
+fn add_parent_fact(
+    next: &mut Library,
+    changes: &mut ChangeSet,
+    parent: PersonId,
+    child: PersonId,
+    nature: ParentNature,
+    note: String,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let mut id = FactId::new();
+    while next.parent_facts.contains_key(&id) {
+        id = FactId::new();
+    }
+    let fact = prepare_parent(
+        id,
+        ParentInput {
+            parent,
+            child,
+            nature,
+            note,
+        },
+        now,
+        now,
+    )?;
+    next.parent_facts.insert(id, fact.clone());
+    changes.upsert_parents.push(fact);
+    Ok(())
 }
 
 fn prepare_person(
@@ -1295,6 +1442,228 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, DomainError::PersonNotFound(id) if id == missing));
+        assert_eq!(lib, before);
+    }
+
+    #[test]
+    fn parents_group_commits_two_parents_optional_partner_and_new_people_together() {
+        let applied = Library::empty()
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parents {
+                    first: Box::new(NewParentLink {
+                        parent: PersonRef::New(person("父亲")),
+                        record_fact: true,
+                        nature: ParentNature::Biological,
+                        note: "  父方备注  ".into(),
+                    }),
+                    second: Some(Box::new(NewParentLink {
+                        parent: PersonRef::New(person("母亲")),
+                        record_fact: true,
+                        nature: ParentNature::Adoptive,
+                        note: "母方备注".into(),
+                    })),
+                    child: PersonRef::New(person("孩子")),
+                    partner: Some(Box::new(NewParentsPartner {
+                        nature: PartnerNature::Marriage,
+                        status: PartnerStatus::Ongoing,
+                        period: Period {
+                            start: None,
+                            end: None,
+                        },
+                        note: "共同养育".into(),
+                    })),
+                },
+            })
+            .unwrap();
+        assert_eq!(applied.library.revision, 1);
+        assert_eq!(applied.library.people.len(), 3);
+        assert_eq!(applied.library.parent_facts.len(), 2);
+        assert_eq!(applied.library.partner_facts.len(), 1);
+        assert_eq!(applied.changes.upsert_people.len(), 3);
+        assert_eq!(applied.changes.upsert_parents.len(), 2);
+        assert_eq!(applied.changes.upsert_partners.len(), 1);
+        let by_name = |name: &str| {
+            applied
+                .library
+                .people
+                .values()
+                .find(|person| person.name == name)
+                .unwrap()
+        };
+        let father = by_name("父亲");
+        let mother = by_name("母亲");
+        let child = by_name("孩子");
+        let father_fact = applied
+            .library
+            .parent_facts
+            .values()
+            .find(|fact| fact.parent == father.id)
+            .unwrap();
+        assert_eq!(father_fact.child, child.id);
+        assert_eq!(father_fact.nature, ParentNature::Biological);
+        assert_eq!(father_fact.note, "父方备注");
+        let mother_fact = applied
+            .library
+            .parent_facts
+            .values()
+            .find(|fact| fact.parent == mother.id)
+            .unwrap();
+        assert_eq!(mother_fact.child, child.id);
+        assert_eq!(mother_fact.nature, ParentNature::Adoptive);
+        assert_eq!(mother_fact.note, "母方备注");
+        let partner = applied.library.partner_facts.values().next().unwrap();
+        assert_eq!(
+            (partner.a, partner.b),
+            (father.id.min(mother.id), father.id.max(mother.id))
+        );
+        assert_eq!(partner.nature, PartnerNature::Marriage);
+        assert_eq!(partner.status, PartnerStatus::Ongoing);
+        assert_eq!(partner.note, "共同养育");
+        assert!(applied.library.validate().is_ok());
+    }
+
+    #[test]
+    fn completing_a_second_parent_keeps_the_existing_first_parent_fact_once() {
+        let mut lib = add(&Library::empty(), person("母亲")).library;
+        let mother = *lib.people.keys().next().unwrap();
+        lib = add(&lib, person("大儿子")).library;
+        let child = *lib.people.keys().find(|id| **id != mother).unwrap();
+        lib = lib
+            .apply(Command::CreateParent(ParentInput {
+                parent: mother,
+                child,
+                nature: ParentNature::Biological,
+                note: "原先的单亲记录".into(),
+            }))
+            .unwrap()
+            .library;
+        let before = lib.clone();
+        let applied = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parents {
+                    first: Box::new(NewParentLink {
+                        parent: PersonRef::Existing(mother),
+                        record_fact: false,
+                        nature: ParentNature::Biological,
+                        note: String::new(),
+                    }),
+                    second: Some(Box::new(NewParentLink {
+                        parent: PersonRef::New(person("父亲")),
+                        record_fact: true,
+                        nature: ParentNature::Biological,
+                        note: "补录父亲".into(),
+                    })),
+                    child: PersonRef::Existing(child),
+                    partner: Some(Box::new(NewParentsPartner {
+                        nature: PartnerNature::Marriage,
+                        status: PartnerStatus::Ongoing,
+                        period: Period {
+                            start: None,
+                            end: None,
+                        },
+                        note: String::new(),
+                    })),
+                },
+            })
+            .unwrap();
+        assert_eq!(applied.library.revision, before.revision + 1);
+        assert_eq!(applied.library.people.len(), 3);
+        assert_eq!(applied.library.parent_facts.len(), 2);
+        assert_eq!(applied.library.partner_facts.len(), 1);
+        assert_eq!(applied.changes.upsert_people.len(), 1);
+        assert_eq!(applied.changes.upsert_parents.len(), 1);
+        assert_eq!(applied.changes.upsert_partners.len(), 1);
+        let mother_fact = applied
+            .library
+            .parent_facts
+            .values()
+            .find(|fact| fact.parent == mother)
+            .unwrap();
+        assert_eq!(mother_fact.child, child);
+        assert_eq!(mother_fact.note, "原先的单亲记录");
+        let father = applied
+            .library
+            .people
+            .values()
+            .find(|person| person.name == "父亲")
+            .unwrap();
+        let father_fact = applied
+            .library
+            .parent_facts
+            .values()
+            .find(|fact| fact.parent == father.id)
+            .unwrap();
+        assert_eq!(father_fact.child, child);
+        assert_eq!(father_fact.note, "补录父亲");
+        let partner = applied.library.partner_facts.values().next().unwrap();
+        assert_eq!(
+            (partner.a, partner.b),
+            (father.id.min(mother), father.id.max(mother))
+        );
+        assert!(applied.library.validate().is_ok());
+    }
+
+    #[test]
+    fn parents_group_rolls_back_new_parents_on_invalid_child_or_missing_partner() {
+        let lib = add(&Library::empty(), person("现有")).library;
+        let existing = *lib.people.keys().next().unwrap();
+        let before = lib.clone();
+        let err = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parents {
+                    first: Box::new(NewParentLink {
+                        parent: PersonRef::Existing(existing),
+                        record_fact: true,
+                        nature: ParentNature::Biological,
+                        note: String::new(),
+                    }),
+                    second: Some(Box::new(NewParentLink {
+                        parent: PersonRef::New(person("不应留下")),
+                        record_fact: true,
+                        nature: ParentNature::Biological,
+                        note: String::new(),
+                    })),
+                    child: PersonRef::Existing(existing),
+                    partner: Some(Box::new(NewParentsPartner {
+                        nature: PartnerNature::Marriage,
+                        status: PartnerStatus::Ongoing,
+                        period: Period {
+                            start: None,
+                            end: None,
+                        },
+                        note: String::new(),
+                    })),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(err, DomainError::Validation(_)));
+        assert_eq!(lib, before);
+        assert_eq!(lib.people.len(), 1);
+
+        let err = lib
+            .apply(Command::CreateRelationship {
+                relationship: NewRelationship::Parents {
+                    first: Box::new(NewParentLink {
+                        parent: PersonRef::Existing(existing),
+                        record_fact: true,
+                        nature: ParentNature::Biological,
+                        note: String::new(),
+                    }),
+                    second: None,
+                    child: PersonRef::New(person("孩子")),
+                    partner: Some(Box::new(NewParentsPartner {
+                        nature: PartnerNature::Marriage,
+                        status: PartnerStatus::Ongoing,
+                        period: Period {
+                            start: None,
+                            end: None,
+                        },
+                        note: String::new(),
+                    })),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(err, DomainError::Validation(_)));
         assert_eq!(lib, before);
     }
 }

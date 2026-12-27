@@ -289,16 +289,27 @@ fn app_creates_library_edits_relations_pins_filters_and_renders_each_state(cx: &
         "parent fact should commit; form error: {:?}",
         view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
     );
-    let parent_edge = view.read_with(cx, |app, _| app.selection).unwrap();
-    assert!(matches!(parent_edge, Selection::Edge(edge) if edge.kind == EdgeKind::Parent));
+    assert_eq!(
+        view.read_with(cx, |app, _| app.selection).unwrap(),
+        Selection::Person(alice),
+        "saving a parent form should select the child so every parent is visible"
+    );
+    let parent_edge = view
+        .read_with(cx, |app, _| {
+            let fact = *app.library().unwrap().parent_facts.keys().next().unwrap();
+            relgraph_core::EdgeRef {
+                kind: EdgeKind::Parent,
+                id: fact,
+            }
+        })
+        .unwrap();
     assert!(wait_layout(&view, cx));
     draw(&view, cx);
 
     // Delete-fact confirmation modal renders; cancel leaves the fact intact.
     view.update_in(cx, |app, window, cx| {
-        if let Selection::Edge(edge) = app.selection {
-            app.ask_delete_fact(edge, window, cx);
-        }
+        assert!(app.request(ProtectedAction::SelectEdge(parent_edge), window, cx));
+        app.ask_delete_fact(parent_edge, window, cx);
     })
     .unwrap();
     draw(&view, cx);
@@ -1470,7 +1481,11 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
             (new_id, app.selection)
         })
         .unwrap();
-    assert_eq!(parent_selection, Selection::Person(parent_new_id));
+    assert_eq!(
+        parent_selection,
+        Selection::Person(anchor),
+        "quick-add parent should leave the child selected"
+    );
     assert!(wait_layout(&view, cx));
     assert!(
         view.read_with(cx, |app, _| {
@@ -2017,7 +2032,7 @@ fn inline_new_person_accepts_optional_profile_data_and_rejects_bad_dates_without
             let fact = library.parent_facts.values().next().unwrap();
             assert_eq!(fact.parent, parent.id);
             assert_eq!(fact.child, anchor);
-            assert_eq!(app.selection, Selection::Person(parent.id));
+            assert_eq!(app.selection, Selection::Person(anchor));
             parent.id
         })
         .unwrap();
@@ -2025,6 +2040,406 @@ fn inline_new_person_accepts_optional_profile_data_and_rejects_bad_dates_without
     assert!(
         view.read_with(cx, |app, _| {
             app.positions.len() == 2 && app.positions.contains_key(&parent_id)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+}
+
+#[gpui_kit::test]
+fn parent_form_adds_two_parents_optional_partner_and_completes_single_parent(cx: &mut TestAppContext) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("两位父母.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: path.clone(),
+            title: "两位父母测试".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 1),
+        StoreEvent::LibraryOpened { result: Ok(_), .. }
+    ));
+    client
+        .send(StoreRequest::Apply {
+            id: 2,
+            command: Command::CreatePerson(named_person("男A")),
+        })
+        .unwrap();
+    let a = match wait_store(&client, 2) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => outcome.library.people.values().next().unwrap().id,
+        other => panic!("seed A failed: {other:?}"),
+    };
+    client
+        .send(StoreRequest::Apply {
+            id: 3,
+            command: Command::CreatePerson(named_person("小D")),
+        })
+        .unwrap();
+    let d = match wait_store(&client, 3) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => {
+            outcome
+                .library
+                .people
+                .values()
+                .find(|person| person.name == "小D")
+                .unwrap()
+                .id
+        }
+        other => panic!("seed D failed: {other:?}"),
+    };
+    client
+        .send(StoreRequest::Apply {
+            id: 4,
+            command: Command::CreateParent(ParentInput {
+                parent: a,
+                child: d,
+                nature: ParentNature::Biological,
+                note: "已有单亲".into(),
+            }),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 4),
+        StoreEvent::CommandApplied { result: Ok(_), .. }
+    ));
+    drop(client);
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    cx.simulate_resize(size(px(1440.), px(1320.)));
+    draw(&view, cx);
+    view.update(cx, |app, cx| app.open_library_path(path.clone(), cx))
+        .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_some() && !app.has_pending_open()
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(a), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+
+    // From A's "＋ 子女": parent one is prefilled with A, the child draft is
+    // focused, and "添加另一位父母" opens a second focused draft for B.
+    let child_entry = cx
+        .debug_bounds("hit-quick-add-child")
+        .expect("quick-add child entry should render")
+        .center();
+    cx.simulate_click(child_entry, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("quick-add child should open a parent form");
+        };
+        assert_eq!(form.parent, Some(a));
+        assert!(form.new_parent.is_none());
+        assert_eq!(form.child, None);
+        assert!(form.new_child.is_some());
+        assert_eq!(form.second_parent, None);
+        assert!(form.new_second_parent.is_none());
+        assert!(!form.add_partner);
+        assert!(!form.existing_parent_locked);
+    })
+    .unwrap();
+    cx.update(|window, cx| window.input("小C", cx));
+    cx.update(|window, cx| window.click("parent-add-second", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent form should stay open after adding a second parent");
+        };
+        assert_eq!(form.parent, Some(a));
+        assert!(form.new_child.is_some());
+        assert_eq!(form.second_parent, None);
+        assert!(form.new_second_parent.is_some());
+        assert_eq!(form.new_child.as_ref().unwrap().name.read(cx).value(), "小C");
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("parent-remove-second", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent form should stay open after removing the optional second slot");
+        };
+        assert_eq!(form.parent, Some(a));
+        assert_eq!(form.second_parent, None);
+        assert!(form.new_second_parent.is_none());
+        assert!(!form.add_partner);
+        assert!(form.new_child.is_some());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("parent-add-second", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent form should stay open after re-adding the second slot");
+        };
+        assert!(form.new_second_parent.is_some());
+        assert_eq!(form.new_child.as_ref().unwrap().name.read(cx).value(), "小C");
+    })
+    .unwrap();
+    cx.update(|window, cx| window.input("女B", cx));
+    let partner_toggle = cx
+        .debug_bounds("hit-parent-add-partner")
+        .expect("optional partner checkbox should render with a second parent")
+        .center();
+    cx.simulate_click(partner_toggle, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent form should remain open");
+        };
+        assert!(form.add_partner);
+        assert_eq!(form.new_child.as_ref().unwrap().name.read(cx).value(), "小C");
+        assert_eq!(
+            form.new_second_parent.as_ref().unwrap().name.read(cx).value(),
+            "女B"
+        );
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app.library().is_some_and(|library| {
+                    library.people.len() == 4
+                        && library.parent_facts.len() == 3
+                        && library.partner_facts.len() == 1
+                })
+        }),
+        "saving A, B and new C should commit both parent facts and the optional partner; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let (b, c) = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let b = library
+                .people
+                .values()
+                .find(|person| person.name == "女B")
+                .unwrap()
+                .id;
+            let c = library
+                .people
+                .values()
+                .find(|person| person.name == "小C")
+                .unwrap()
+                .id;
+            let c_parents: Vec<PersonId> = library
+                .parent_facts
+                .values()
+                .filter(|fact| fact.child == c)
+                .map(|fact| fact.parent)
+                .collect();
+            assert_eq!(c_parents.len(), 2);
+            assert!(c_parents.contains(&a) && c_parents.contains(&b));
+            let partner = library.partner_facts.values().next().unwrap();
+            assert!((partner.a == a && partner.b == b) || (partner.a == b && partner.b == a));
+            assert_eq!(app.selection, Selection::Person(c));
+            (b, c)
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 4 && app.positions.contains_key(&b) && app.positions.contains_key(&c)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // D has exactly one recorded parent (A): the quick card offers the
+    // completion shortcut, locks A and D, and only adds E as another parent
+    // (plus the optional A–E partner) without duplicating A → D.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(d), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("quick-complete-parent", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("completion shortcut should open the parent form");
+        };
+        assert!(form.existing_parent_locked);
+        assert_eq!(form.parent, Some(a));
+        assert_eq!(form.child, Some(d));
+        assert!(form.new_parent.is_none() && form.new_child.is_none());
+        assert!(form.new_second_parent.is_some());
+        assert!(!form.add_partner);
+    })
+    .unwrap();
+    assert!(
+        cx.debug_bounds("locked-first-parent").is_some(),
+        "existing first parent should be displayed as recorded and locked"
+    );
+    cx.update(|window, cx| window.input("女E", cx));
+    let partner_toggle = cx
+        .debug_bounds("hit-parent-add-partner")
+        .expect("partner checkbox should render for completion")
+        .center();
+    cx.simulate_click(partner_toggle, Modifiers::default());
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app.library().is_some_and(|library| {
+                    library.people.len() == 5
+                        && library.parent_facts.len() == 4
+                        && library.partner_facts.len() == 2
+                })
+        }),
+        "completion should add E and A–E partner without duplicating A → D; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let e = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let e = library
+                .people
+                .values()
+                .find(|person| person.name == "女E")
+                .unwrap()
+                .id;
+            let d_parents: Vec<_> = library
+                .parent_facts
+                .values()
+                .filter(|fact| fact.child == d)
+                .collect();
+            assert_eq!(d_parents.len(), 2, "existing A → D must remain a single fact");
+            assert!(
+                d_parents
+                    .iter()
+                    .any(|fact| fact.parent == a && fact.note == "已有单亲")
+            );
+            assert!(d_parents.iter().any(|fact| fact.parent == e));
+            assert!(
+                library
+                    .partner_facts
+                    .values()
+                    .any(|fact| { (fact.a == a && fact.b == e) || (fact.a == e && fact.b == a) })
+            );
+            assert_eq!(app.selection, Selection::Person(d));
+            e
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 5 && app.positions.contains_key(&e) && app.positions.contains_key(&d)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+
+    // Second parent can also be an existing person: create F from A's card,
+    // choose existing B through the ParentSecond picker, and leave the partner
+    // checkbox off so no extra partner fact is created.
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(a), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    let child_entry = cx.debug_bounds("hit-quick-add-child").unwrap().center();
+    cx.simulate_click(child_entry, Modifiers::default());
+    draw(&view, cx);
+    cx.update(|window, cx| window.input("小F", cx));
+    cx.update(|window, cx| window.click("parent-add-second", cx));
+    draw(&view, cx);
+    cx.update(|window, cx| window.click("pick-existing-ParentSecond", cx));
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| matches!(
+            &app.modal,
+            Some(Modal::PickPerson {
+                field: PersonField::ParentSecond,
+                ..
+            })
+        ))
+        .unwrap()
+    );
+    let row = cx
+        .debug_bounds(Box::leak(format!("hit-picker-person-{b}").into_boxed_str()))
+        .expect("existing second parent should be selectable")
+        .center();
+    cx.simulate_click(row, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent form should remain open after choosing existing second parent");
+        };
+        assert_eq!(form.parent, Some(a));
+        assert_eq!(form.second_parent, Some(b));
+        assert!(form.new_second_parent.is_none());
+        assert!(!form.add_partner);
+        assert!(form.new_child.is_some());
+    })
+    .unwrap();
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app.library().is_some_and(|library| {
+                    library.people.len() == 6
+                        && library.parent_facts.len() == 6
+                        && library.partner_facts.len() == 2
+                })
+        }),
+        "saving existing second parent B with new child F should add two parent facts and no partner; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let f = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let f = library
+                .people
+                .values()
+                .find(|person| person.name == "小F")
+                .unwrap()
+                .id;
+            let f_parents: Vec<PersonId> = library
+                .parent_facts
+                .values()
+                .filter(|fact| fact.child == f)
+                .map(|fact| fact.parent)
+                .collect();
+            assert_eq!(f_parents.len(), 2);
+            assert!(f_parents.contains(&a) && f_parents.contains(&b));
+            assert_eq!(app.selection, Selection::Person(f));
+            assert!(
+                library
+                    .parent_facts
+                    .values()
+                    .filter(|fact| fact.child == d)
+                    .count()
+                    == 2
+            );
+            assert!(library.partner_facts.len() == 2);
+            f
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 6 && app.positions.contains_key(&f) && app.positions.contains_key(&c)
         })
         .unwrap()
     );

@@ -421,6 +421,24 @@ impl RelGraphApp {
                     self.error_toast("已保存，但没有找到新建的关系或人物");
                 }
             }
+            AfterSave::ParentGroup { child } => {
+                let target_child = child.or_else(|| {
+                    old_library.as_ref().and_then(|old| {
+                        new_library
+                            .parent_facts
+                            .values()
+                            .find(|fact| !old.parent_facts.contains_key(&fact.id))
+                            .map(|fact| fact.child)
+                    })
+                });
+                if let Some(child) = target_child {
+                    self.selection = Selection::Person(child);
+                    self.schedule_layout(false, Some(FocusAfter::Node(child)), cx);
+                    self.info_toast("已保存父母关系");
+                } else {
+                    self.error_toast("已保存，但没有找到对应的子女");
+                }
+            }
         }
     }
 

@@ -479,7 +479,10 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relgraph_core::{Gender, LifeStatus, NewRelationship, ParentNature, PersonInput, PersonRef};
+    use relgraph_core::{
+        Gender, LifeStatus, NewParentLink, NewParentsPartner, NewRelationship, ParentNature, PartnerNature,
+        PartnerStatus, PersonInput, PersonRef,
+    };
     use tempfile::TempDir;
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -811,5 +814,234 @@ mod tests {
         );
         assert_eq!(father.aliases, vec!["老爸"]);
         assert_eq!(father.notes, "由关系表单填入的可选资料");
+    }
+
+    #[test]
+    fn worker_persists_two_parents_optional_partner_and_existing_parent_completion() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("Parents.relgraph");
+        let client = spawn_surreal_worker();
+        client
+            .send(StoreRequest::Create {
+                id: 1,
+                path: path.clone(),
+                title: "两位父母".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            wait_event(&client, 1),
+            StoreEvent::LibraryOpened { result: Ok(_), .. }
+        ));
+        client
+            .send(StoreRequest::Apply {
+                id: 2,
+                command: Command::CreatePerson(person("大儿子")),
+            })
+            .unwrap();
+        let first_child = match wait_event(&client, 2) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => *outcome.library.people.keys().next().unwrap(),
+            other => panic!("seed child failed: {other:?}"),
+        };
+        client
+            .send(StoreRequest::Apply {
+                id: 3,
+                command: Command::CreateRelationship {
+                    relationship: NewRelationship::Parents {
+                        first: Box::new(NewParentLink {
+                            parent: PersonRef::New(person("父亲")),
+                            record_fact: true,
+                            nature: ParentNature::Biological,
+                            note: "父方记录".into(),
+                        }),
+                        second: Some(Box::new(NewParentLink {
+                            parent: PersonRef::New(PersonInput {
+                                name: "母亲".into(),
+                                aliases: vec!["妈妈".into()],
+                                gender: Gender::Female,
+                                life_status: LifeStatus::Living,
+                                birth_date: Some("1970-06".parse().unwrap()),
+                                death_date: None,
+                                notes: "母方资料".into(),
+                            }),
+                            record_fact: true,
+                            nature: ParentNature::Biological,
+                            note: "母方记录".into(),
+                        })),
+                        child: PersonRef::Existing(first_child),
+                        partner: Some(Box::new(NewParentsPartner {
+                            nature: PartnerNature::Marriage,
+                            status: PartnerStatus::Ongoing,
+                            period: relgraph_core::Period {
+                                start: None,
+                                end: None,
+                            },
+                            note: "夫妻".into(),
+                        })),
+                    },
+                },
+            })
+            .unwrap();
+        let (father, mother) = match wait_event(&client, 3) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => {
+                assert_eq!(outcome.library.people.len(), 3);
+                assert_eq!(outcome.library.parent_facts.len(), 2);
+                assert_eq!(outcome.library.partner_facts.len(), 1);
+                assert_eq!(outcome.library.revision, 2);
+                let father = outcome
+                    .library
+                    .people
+                    .values()
+                    .find(|person| person.name == "父亲")
+                    .unwrap()
+                    .id;
+                let mother = outcome
+                    .library
+                    .people
+                    .values()
+                    .find(|person| person.name == "母亲")
+                    .unwrap()
+                    .id;
+                let stored_mother = &outcome.library.people[&mother];
+                assert_eq!(stored_mother.aliases, vec!["妈妈"]);
+                assert_eq!(
+                    stored_mother.birth_date.map(|date| date.to_string()).as_deref(),
+                    Some("1970-06")
+                );
+                assert_eq!(stored_mother.notes, "母方资料");
+                assert!(outcome.library.parent_facts.values().all(|fact| {
+                    fact.child == first_child
+                        && (fact.parent == father || fact.parent == mother)
+                        && !fact.note.is_empty()
+                }));
+                let partner = outcome.library.partner_facts.values().next().unwrap();
+                assert_eq!((partner.a, partner.b), (father.min(mother), father.max(mother)));
+                assert_eq!(partner.note, "夫妻");
+                (father, mother)
+            }
+            other => panic!("two-parent creation failed: {other:?}"),
+        };
+
+        // A second child with only the father recorded; adding the existing
+        // mother as another parent must not duplicate the father's fact.
+        client
+            .send(StoreRequest::Apply {
+                id: 4,
+                command: Command::CreatePerson(person("小儿子")),
+            })
+            .unwrap();
+        let second_child = match wait_event(&client, 4) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => {
+                outcome
+                    .library
+                    .people
+                    .values()
+                    .find(|person| person.name == "小儿子")
+                    .unwrap()
+                    .id
+            }
+            other => panic!("seed second child failed: {other:?}"),
+        };
+        client
+            .send(StoreRequest::Apply {
+                id: 5,
+                command: Command::CreateParent(relgraph_core::ParentInput {
+                    parent: father,
+                    child: second_child,
+                    nature: ParentNature::Biological,
+                    note: "先记录父亲".into(),
+                }),
+            })
+            .unwrap();
+        assert!(matches!(
+            wait_event(&client, 5),
+            StoreEvent::CommandApplied { result: Ok(_), .. }
+        ));
+        client
+            .send(StoreRequest::Apply {
+                id: 6,
+                command: Command::CreateRelationship {
+                    relationship: NewRelationship::Parents {
+                        first: Box::new(NewParentLink {
+                            parent: PersonRef::Existing(father),
+                            record_fact: false,
+                            nature: ParentNature::Biological,
+                            note: String::new(),
+                        }),
+                        second: Some(Box::new(NewParentLink {
+                            parent: PersonRef::Existing(mother),
+                            record_fact: true,
+                            nature: ParentNature::Biological,
+                            note: "补录母亲".into(),
+                        })),
+                        child: PersonRef::Existing(second_child),
+                        partner: None,
+                    },
+                },
+            })
+            .unwrap();
+        match wait_event(&client, 6) {
+            StoreEvent::CommandApplied {
+                result: Ok(outcome), ..
+            } => {
+                assert_eq!(outcome.library.people.len(), 4);
+                assert_eq!(outcome.library.parent_facts.len(), 4);
+                assert_eq!(outcome.library.partner_facts.len(), 1);
+                assert_eq!(outcome.library.revision, 5);
+                let second_parents: Vec<_> = outcome
+                    .library
+                    .parent_facts
+                    .values()
+                    .filter(|fact| fact.child == second_child)
+                    .collect();
+                assert_eq!(second_parents.len(), 2);
+                assert!(second_parents.iter().any(|fact| fact.parent == father));
+                assert!(second_parents.iter().any(|fact| fact.parent == mother));
+            }
+            other => panic!("completing second parent failed: {other:?}"),
+        }
+        client.send(StoreRequest::Close { id: 7 }).unwrap();
+        assert!(matches!(
+            wait_event(&client, 7),
+            StoreEvent::LibraryClosed { result: Ok(()), .. }
+        ));
+        drop(client);
+        let reopened = block_on(async {
+            let mut backend = SurrealBackend::open(path).await.unwrap();
+            let loaded = backend.load().await.unwrap();
+            backend.shutdown().await.unwrap();
+            loaded.library
+        });
+        assert_eq!(reopened.revision, 5);
+        assert_eq!(reopened.people.len(), 4);
+        assert_eq!(reopened.parent_facts.len(), 4);
+        assert_eq!(reopened.partner_facts.len(), 1);
+        assert_eq!(
+            reopened
+                .parent_facts
+                .values()
+                .filter(|fact| fact.child == first_child)
+                .count(),
+            2
+        );
+        assert_eq!(
+            reopened
+                .parent_facts
+                .values()
+                .filter(|fact| fact.child == second_child)
+                .count(),
+            2
+        );
+        assert!(
+            reopened
+                .people
+                .values()
+                .any(|person| person.name == "母亲" && person.aliases == ["妈妈"])
+        );
     }
 }

@@ -1,8 +1,8 @@
 use super::*;
 use gpui_kit::component::input::{InputState, TextareaState};
 use relgraph_core::{
-    Gender, LifeStatus, NewRelationship, ParentInput, PartialDate, PartnerInput, PartnerStatus, Period,
-    PersonInput, PersonRef, RelationInput, export::clean_title,
+    Gender, LifeStatus, NewParentLink, NewParentsPartner, NewRelationship, ParentInput, PartialDate,
+    PartnerInput, PartnerStatus, Period, PersonInput, PersonRef, RelationInput, export::clean_title,
 };
 
 const SAMPLE_TITLE: &str = "示例 · 张氏一家";
@@ -188,11 +188,14 @@ impl ParentForm {
     pub(super) fn read_raw(&self, cx: &App) -> ParentRaw {
         ParentRaw {
             parent: self.parent,
+            second_parent: self.second_parent,
             child: self.child,
             new_parent: self.new_parent.as_ref().map(|draft| draft.read_raw(cx)),
+            new_second_parent: self.new_second_parent.as_ref().map(|draft| draft.read_raw(cx)),
             new_child: self.new_child.as_ref().map(|draft| draft.read_raw(cx)),
             nature: self.nature,
             note: self.note.read(cx).value().to_string(),
+            add_partner: self.add_partner,
         }
     }
 }
@@ -773,20 +776,26 @@ impl RelGraphApp {
             };
             ParentRaw {
                 parent: Some(fact.parent),
+                second_parent: None,
                 child: Some(fact.child),
                 new_parent: None,
+                new_second_parent: None,
                 new_child: None,
                 nature: fact.nature,
                 note: fact.note,
+                add_partner: false,
             }
         } else {
             ParentRaw {
                 parent,
+                second_parent: None,
                 child,
                 new_parent: None,
+                new_second_parent: None,
                 new_child: None,
                 nature: ParentNature::Biological,
                 note: String::new(),
+                add_partner: false,
             }
         };
         let initial = values.clone();
@@ -798,11 +807,15 @@ impl RelGraphApp {
         self.form = Some(FormState::Parent(ParentForm {
             edit,
             parent: values.parent,
+            second_parent: values.second_parent,
             child: values.child,
             new_parent: None,
+            new_second_parent: None,
             new_child: None,
             nature: values.nature,
             note,
+            existing_parent_locked: false,
+            add_partner: values.add_partner,
             initial,
         }));
         self.form_error = None;
@@ -1030,6 +1043,20 @@ impl RelGraphApp {
         self.activate_draft(PersonField::ParentChild, window, cx);
     }
 
+    pub(super) fn complete_second_parent(
+        &mut self,
+        child: PersonId,
+        existing_parent: PersonId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_parent_form(None, Some(existing_parent), Some(child), window, cx);
+        if let Some(FormState::Parent(form)) = self.form.as_mut() {
+            form.existing_parent_locked = true;
+        }
+        self.activate_draft(PersonField::ParentSecond, window, cx);
+    }
+
     pub(super) fn quick_add_partner(
         &mut self,
         person: PersonId,
@@ -1084,6 +1111,9 @@ impl RelGraphApp {
             (FormState::Parent(form), PersonField::ParentParent) => {
                 form.new_parent.as_ref().map(|draft| draft.name.clone())
             }
+            (FormState::Parent(form), PersonField::ParentSecond) => {
+                form.new_second_parent.as_ref().map(|draft| draft.name.clone())
+            }
             (FormState::Parent(form), PersonField::ParentChild) => {
                 form.new_child.as_ref().map(|draft| draft.name.clone())
             }
@@ -1115,6 +1145,13 @@ impl RelGraphApp {
                         form.new_parent = Some(draft);
                         if form.initial.new_parent.is_none() {
                             form.initial.new_parent = Some(DraftPersonRaw::empty());
+                        }
+                    }
+                    (FormState::Parent(form), PersonField::ParentSecond) => {
+                        form.second_parent = None;
+                        form.new_second_parent = Some(draft);
+                        if form.initial.new_second_parent.is_none() {
+                            form.initial.new_second_parent = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Parent(form), PersonField::ParentChild) => {
@@ -1166,6 +1203,7 @@ impl RelGraphApp {
         let form = self.form.as_mut()?;
         match (form, field) {
             (FormState::Parent(form), PersonField::ParentParent) => form.new_parent.as_mut(),
+            (FormState::Parent(form), PersonField::ParentSecond) => form.new_second_parent.as_mut(),
             (FormState::Parent(form), PersonField::ParentChild) => form.new_child.as_mut(),
             (FormState::Partner(form), PersonField::PartnerA) => form.new_a.as_mut(),
             (FormState::Partner(form), PersonField::PartnerB) => form.new_b.as_mut(),
@@ -1196,6 +1234,10 @@ impl RelGraphApp {
             (Some(FormState::Parent(form)), PersonField::ParentParent) => {
                 form.parent = Some(id);
                 form.new_parent = None;
+            }
+            (Some(FormState::Parent(form)), PersonField::ParentSecond) => {
+                form.second_parent = Some(id);
+                form.new_second_parent = None;
             }
             (Some(FormState::Parent(form)), PersonField::ParentChild) => {
                 form.child = Some(id);
@@ -1285,15 +1327,15 @@ impl RelGraphApp {
             return Err("没有可保存的亲子关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let parent = endpoint_person(raw.parent, raw.new_parent.as_ref(), "父母")?;
-        let child = endpoint_person(raw.child, raw.new_child.as_ref(), "子女")?;
-        if let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (&parent, &child)
-            && parent == child
-        {
-            return Err("父母和子女不能是同一个人".to_owned());
-        }
         let note = raw.note.trim().to_owned();
         if let Some(id) = form.edit {
+            let parent = endpoint_person(raw.parent, raw.new_parent.as_ref(), "父母")?;
+            let child = endpoint_person(raw.child, raw.new_child.as_ref(), "子女")?;
+            if let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (&parent, &child)
+                && parent == child
+            {
+                return Err("父母和子女不能是同一个人".to_owned());
+            }
             if matches!(parent, PersonRef::New(_)) || matches!(child, PersonRef::New(_)) {
                 return Err("编辑已有亲子关系时不能替换为新人物".to_owned());
             }
@@ -1316,30 +1358,86 @@ impl RelGraphApp {
                 },
             ));
         }
-        let has_new = matches!(parent, PersonRef::New(_)) || matches!(child, PersonRef::New(_));
-        if has_new {
-            return Ok((
-                Command::CreateRelationship {
-                    relationship: NewRelationship::Parent {
-                        parent,
-                        child,
-                        nature: raw.nature,
-                        note,
-                    },
-                },
-                AfterSave::NewPeopleAndFact,
-            ));
+
+        let first = if form.existing_parent_locked {
+            if raw.new_parent.is_some() {
+                return Err("已记录的父母一不能替换为新人物".to_owned());
+            }
+            let parent = raw.parent.ok_or_else(|| "缺少已记录的父母一".to_owned())?;
+            NewParentLink {
+                parent: PersonRef::Existing(parent),
+                record_fact: false,
+                nature: raw.nature,
+                note: String::new(),
+            }
+        } else {
+            NewParentLink {
+                parent: endpoint_person(raw.parent, raw.new_parent.as_ref(), "父母一")?,
+                record_fact: true,
+                nature: raw.nature,
+                note: note.clone(),
+            }
+        };
+        let second = if raw.second_parent.is_some() || raw.new_second_parent.is_some() {
+            Some(NewParentLink {
+                parent: endpoint_person(raw.second_parent, raw.new_second_parent.as_ref(), "父母二")?,
+                record_fact: true,
+                nature: raw.nature,
+                note: note.clone(),
+            })
+        } else {
+            None
+        };
+        if form.existing_parent_locked && second.is_none() {
+            return Err("请填写另一位父母".to_owned());
         }
-        let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (parent, child) else {
-            return Err("请选择已有的父母与子女".to_owned());
+        let child = endpoint_person(raw.child, raw.new_child.as_ref(), "子女")?;
+        let first_existing = match &first.parent {
+            PersonRef::Existing(id) => Some(*id),
+            PersonRef::New(_) => None,
         };
-        let input = ParentInput {
-            parent,
-            child,
-            nature: raw.nature,
-            note,
+        let second_existing = second.as_ref().and_then(|link| match &link.parent {
+            PersonRef::Existing(id) => Some(*id),
+            PersonRef::New(_) => None,
+        });
+        if let (Some(first), Some(second)) = (first_existing, second_existing)
+            && first == second
+        {
+            return Err("父母一和父母二不能是同一个人".to_owned());
+        }
+        let child_existing = match &child {
+            PersonRef::Existing(id) => Some(*id),
+            PersonRef::New(_) => None,
         };
-        Ok((Command::CreateParent(input), AfterSave::Fact { edit: None }))
+        if child_existing.is_some() && (first_existing == child_existing || second_existing == child_existing)
+        {
+            return Err("父母和子女不能是同一个人".to_owned());
+        }
+        if raw.add_partner && second.is_none() {
+            return Err("勾选“同时记录为伴侣”时请先添加父母二".to_owned());
+        }
+        let partner = raw.add_partner.then_some(NewParentsPartner {
+            nature: PartnerNature::Marriage,
+            status: PartnerStatus::Ongoing,
+            period: Period {
+                start: None,
+                end: None,
+            },
+            note: String::new(),
+        });
+        Ok((
+            Command::CreateRelationship {
+                relationship: NewRelationship::Parents {
+                    first: Box::new(first),
+                    second: second.map(Box::new),
+                    child,
+                    partner: partner.map(Box::new),
+                },
+            },
+            AfterSave::ParentGroup {
+                child: child_existing,
+            },
+        ))
     }
 
     fn build_partner_command(&self, cx: &App) -> Result<(Command, AfterSave), String> {

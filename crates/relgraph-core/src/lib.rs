@@ -23,8 +23,8 @@ pub use graph::{EdgeKind, EdgeRef, GraphFilter, GraphProjection, ProjectedEdge};
 pub use ids::{FactId, PersonId};
 pub use layout::{DEFAULT_LAYOUT_SEED, LayoutEdge, LayoutInput, content_bounds};
 pub use library::{
-    Applied, ChangeSet, Command, DeleteImpact, DomainError, Library, NewRelationship, ParentInput,
-    PartnerInput, PersonInput, PersonRef, RelationInput, Sibling,
+    Applied, ChangeSet, Command, DeleteImpact, DomainError, Library, NewParentLink, NewParentsPartner,
+    NewRelationship, ParentInput, PartnerInput, PersonInput, PersonRef, RelationInput, Sibling,
 };
 pub use model::*;
 pub use scene::{EdgeGeometry, GraphGeometry, HitTarget, NodeGeometry};
