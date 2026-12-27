@@ -1418,7 +1418,10 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
             assert_eq!(form.parent, None);
             assert!(form.new_parent.is_some());
             assert!(form.new_child.is_none());
-            assert_eq!(form.read_raw(cx).new_parent.as_deref(), Some(""));
+            assert_eq!(
+                form.read_raw(cx).new_parent.map(|draft| draft.name),
+                Some(String::new())
+            );
             (form.new_parent.is_some(), form.read_raw(cx))
         })
         .unwrap();
@@ -1430,7 +1433,13 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
             let Some(FormState::Parent(form)) = app.form.as_ref() else {
                 panic!("parent form should still be open");
             };
-            form.new_parent.as_ref().unwrap().read(cx).value().to_string()
+            form.new_parent
+                .as_ref()
+                .unwrap()
+                .name
+                .read(cx)
+                .value()
+                .to_string()
         })
         .unwrap();
     assert_eq!(
@@ -1618,8 +1627,8 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
             panic!("partner form should stay open with two drafts");
         };
         assert!(form.new_a.is_some() && form.new_b.is_some());
-        assert_eq!(form.new_a.as_ref().unwrap().read(cx).value(), "赵六");
-        assert_eq!(form.new_b.as_ref().unwrap().read(cx).value(), "钱七");
+        assert_eq!(form.new_a.as_ref().unwrap().name.read(cx).value(), "赵六");
+        assert_eq!(form.new_b.as_ref().unwrap().name.read(cx).value(), "钱七");
     })
     .unwrap();
     cx.update(|window, cx| window.click("form-save", cx));
@@ -1723,7 +1732,7 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
         let Some(FormState::Relation(form)) = app.form.as_mut() else {
             panic!("relation form should still be open");
         };
-        assert_eq!(form.new_to.as_ref().unwrap().read(cx).value(), "周八");
+        assert_eq!(form.new_to.as_ref().unwrap().name.read(cx).value(), "周八");
         form.label
             .update(cx, |input, cx| input.set_value("朋友", window, cx));
     })
@@ -1762,6 +1771,260 @@ fn quick_add_and_picker_create_new_people_together_with_their_relations(cx: &mut
     assert!(
         view.read_with(cx, |app, _| {
             app.positions.len() == 5 && app.positions.contains_key(&relation_new_id)
+        })
+        .unwrap()
+    );
+    draw(&view, cx);
+}
+
+#[gpui_kit::test]
+fn inline_new_person_accepts_optional_profile_data_and_rejects_bad_dates_without_residue(
+    cx: &mut TestAppContext,
+) {
+    use relgraph_store::{StoreEvent, StoreRequest};
+
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("新人可选资料.relgraph");
+    let client = relgraph_store::spawn_surreal_worker();
+    client
+        .send(StoreRequest::Create {
+            id: 1,
+            path: path.clone(),
+            title: "新人可选资料测试".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        wait_store(&client, 1),
+        StoreEvent::LibraryOpened { result: Ok(_), .. }
+    ));
+    client
+        .send(StoreRequest::Apply {
+            id: 2,
+            command: Command::CreatePerson(named_person("孩子")),
+        })
+        .unwrap();
+    let anchor = match wait_store(&client, 2) {
+        StoreEvent::CommandApplied {
+            result: Ok(outcome), ..
+        } => outcome.library.people.values().next().unwrap().id,
+        other => panic!("seed person failed: {other:?}"),
+    };
+    drop(client);
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RelGraphApp::new_with_settings(window, cx, AppSettings::default(), false)
+    });
+    // The expanded optional profile fields make the draft taller than the
+    // default test viewport; use a tall window so form-save stays visible.
+    cx.simulate_resize(size(px(1440.), px(1320.)));
+    draw(&view, cx);
+    view.update(cx, |app, cx| app.open_library_path(path.clone(), cx))
+        .unwrap();
+    assert!(wait_until(&view, cx, Duration::from_secs(30), |app| {
+        app.library.is_some() && !app.has_pending_open()
+    }));
+    assert!(wait_layout(&view, cx));
+    draw(&view, cx);
+    view.update_in(cx, |app, window, cx| {
+        assert!(app.request(ProtectedAction::SelectPerson(anchor), window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+
+    // The inline draft starts with only the name being mandatory and all
+    // optional profile fields at their neutral defaults.
+    let parent_entry = cx
+        .debug_bounds("hit-quick-add-parent")
+        .expect("quick-add parent entry should render")
+        .center();
+    cx.simulate_click(parent_entry, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("quick-add parent should open a parent form");
+        };
+        let draft = form
+            .new_parent
+            .as_ref()
+            .expect("parent endpoint should be a draft");
+        assert_eq!(draft.gender, Gender::Unknown);
+        assert_eq!(draft.life_status, LifeStatus::Unknown);
+        assert!(!draft.optional_open);
+        let raw = draft.read_raw(cx);
+        assert_eq!(raw.name, "");
+        assert_eq!(raw.aliases, "");
+        assert_eq!(raw.birth, "");
+        assert_eq!(raw.death, "");
+        assert_eq!(raw.notes, "");
+    })
+    .unwrap();
+    cx.update(|window, cx| window.input("李奶奶", cx));
+
+    // Expanding "补充资料" must reveal the optional fields and keep the values
+    // in the same inline draft.
+    let more = cx
+        .debug_bounds("hit-draft-more-ParentParent")
+        .expect("more-details toggle should render")
+        .center();
+    cx.simulate_click(more, Modifiers::default());
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, cx| {
+            let Some(FormState::Parent(form)) = app.form.as_ref() else {
+                panic!("parent form should remain open");
+            };
+            let draft = form.new_parent.as_ref().unwrap();
+            assert!(draft.optional_open);
+            assert_eq!(draft.death.read(cx).value(), "");
+            assert_eq!(draft.aliases.read(cx).value(), "");
+            assert_eq!(draft.notes.read(cx).value(), "");
+            true
+        })
+        .unwrap()
+    );
+
+    // Gender and life status are chosen through the real inline chips.
+    let female = cx
+        .debug_bounds("hit-draft-gender-ParentParent-female")
+        .expect("draft gender chip should render")
+        .center();
+    cx.simulate_click(female, Modifiers::default());
+    draw(&view, cx);
+    let deceased = cx
+        .debug_bounds("hit-draft-life-ParentParent-deceased")
+        .expect("draft life-status chip should render")
+        .center();
+    cx.simulate_click(deceased, Modifiers::default());
+    draw(&view, cx);
+    view.read_with(cx, |app, _| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("parent draft should remain active");
+        };
+        let draft = form.new_parent.as_ref().unwrap();
+        assert_eq!(draft.gender, Gender::Female);
+        assert_eq!(draft.life_status, LifeStatus::Deceased);
+    })
+    .unwrap();
+
+    view.update_in(cx, |app, window, cx| {
+        let draft = app
+            .draft_for_field_mut(PersonField::ParentParent)
+            .expect("parent draft should exist while editing");
+        draft
+            .birth
+            .update(cx, |input, cx| input.set_value("1965-13", window, cx));
+        draft
+            .death
+            .update(cx, |input, cx| input.set_value("2024-03-12", window, cx));
+        draft
+            .aliases
+            .update(cx, |input, cx| input.set_value("阿四，李老师", window, cx));
+        draft
+            .notes
+            .update(cx, |input, cx| input.set_value("  退休教师  ", window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+
+    // An invalid optional birth date rejects the whole draft: no person is
+    // created, the form stays open, and all typed data is retained.
+    cx.update(|window, cx| window.click("form-save", cx));
+    draw(&view, cx);
+    view.read_with(cx, |app, cx| {
+        let Some(FormState::Parent(form)) = app.form.as_ref() else {
+            panic!("invalid birth date must keep the form open");
+        };
+        assert!(!app.form_submitting);
+        let error = app.form_error.as_deref().expect("date error should be shown");
+        assert!(error.contains("出生日期"), "unexpected error: {error}");
+        let draft = form.new_parent.as_ref().unwrap();
+        let raw = draft.read_raw(cx);
+        assert_eq!(raw.name, "李奶奶");
+        assert_eq!(raw.gender, Gender::Female);
+        assert_eq!(raw.life_status, LifeStatus::Deceased);
+        assert_eq!(raw.birth, "1965-13");
+        assert_eq!(raw.death, "2024-03-12");
+        assert_eq!(raw.aliases, "阿四，李老师");
+        assert_eq!(raw.notes, "  退休教师  ");
+        let library = app.library().unwrap();
+        assert_eq!(
+            library.people.len(),
+            1,
+            "the invalid draft must not create a person"
+        );
+        assert_eq!(library.parent_facts.len(), 0);
+    })
+    .unwrap();
+
+    // Fixing the date and collapsing "补充资料" still submits the retained
+    // optional values together with the parent relationship.
+    view.update_in(cx, |app, window, cx| {
+        let draft = app.draft_for_field_mut(PersonField::ParentParent).unwrap();
+        draft
+            .birth
+            .update(cx, |input, cx| input.set_value("1965-06", window, cx));
+    })
+    .unwrap();
+    draw(&view, cx);
+    let more = cx
+        .debug_bounds("hit-draft-more-ParentParent")
+        .expect("more-details toggle should remain clickable after validation error")
+        .center();
+    cx.simulate_click(more, Modifiers::default());
+    draw(&view, cx);
+    assert!(
+        view.read_with(cx, |app, _| {
+            let Some(FormState::Parent(form)) = app.form.as_ref() else {
+                panic!("parent form should remain open");
+            };
+            !form.new_parent.as_ref().unwrap().optional_open
+        })
+        .unwrap()
+    );
+    cx.update(|window, cx| window.click("form-save", cx));
+    assert!(
+        wait_until(&view, cx, Duration::from_secs(30), |app| {
+            !app.form_submitting
+                && app.form.is_none()
+                && app
+                    .library()
+                    .is_some_and(|library| library.people.len() == 2 && library.parent_facts.len() == 1)
+        }),
+        "corrected optional profile data should save with the new parent; error: {:?}",
+        view.read_with(cx, |app, _| app.form_error.clone()).unwrap()
+    );
+    let parent_id = view
+        .read_with(cx, |app, _| {
+            let library = app.library().unwrap();
+            let parent = library
+                .people
+                .values()
+                .find(|person| person.name == "李奶奶")
+                .expect("new parent should be stored");
+            assert_eq!(parent.gender, Gender::Female);
+            assert_eq!(parent.life_status, LifeStatus::Deceased);
+            assert_eq!(
+                parent.birth_date.map(|date| date.to_string()).as_deref(),
+                Some("1965-06")
+            );
+            assert_eq!(
+                parent.death_date.map(|date| date.to_string()).as_deref(),
+                Some("2024-03-12")
+            );
+            assert_eq!(parent.aliases, vec!["阿四", "李老师"]);
+            assert_eq!(parent.notes, "退休教师");
+            let fact = library.parent_facts.values().next().unwrap();
+            assert_eq!(fact.parent, parent.id);
+            assert_eq!(fact.child, anchor);
+            assert_eq!(app.selection, Selection::Person(parent.id));
+            parent.id
+        })
+        .unwrap();
+    assert!(wait_layout(&view, cx));
+    assert!(
+        view.read_with(cx, |app, _| {
+            app.positions.len() == 2 && app.positions.contains_key(&parent_id)
         })
         .unwrap()
     );

@@ -1191,7 +1191,15 @@ mod tests {
             .apply(Command::CreateRelationship {
                 relationship: NewRelationship::Partner {
                     a: PersonRef::Existing(existing),
-                    b: PersonRef::New(person("新伴侣")),
+                    b: PersonRef::New(PersonInput {
+                        name: " 新伴侣 ".into(),
+                        aliases: vec![" 新娘 ".into(), "".into(), "伴侣".into()],
+                        gender: Gender::Female,
+                        life_status: LifeStatus::Living,
+                        birth_date: Some("1990-05".parse().unwrap()),
+                        death_date: None,
+                        notes: "  伴侣备注  ".into(),
+                    }),
                     nature: PartnerNature::Marriage,
                     status: PartnerStatus::Ongoing,
                     period: Period {
@@ -1214,6 +1222,16 @@ mod tests {
             .find(|id| *id != existing)
             .unwrap();
         assert_eq!(applied.library.people[&new_id].name, "新伴侣");
+        let stored = &applied.library.people[&new_id];
+        assert_eq!(stored.aliases, vec!["新娘", "伴侣"]);
+        assert_eq!(stored.gender, Gender::Female);
+        assert_eq!(stored.life_status, LifeStatus::Living);
+        assert_eq!(
+            stored.birth_date.map(|date| date.to_string()).as_deref(),
+            Some("1990-05")
+        );
+        assert_eq!(stored.death_date, None);
+        assert_eq!(stored.notes, "伴侣备注");
         let fact = applied.library.partner_facts.values().next().unwrap();
         assert_eq!((fact.a, fact.b), (existing, new_id));
         assert_eq!(fact.note, "备注");

@@ -10,29 +10,33 @@ const SAMPLE_EXPORT: &str = include_str!("../../assets/sample.relgraph.json");
 
 fn endpoint_person(
     existing: Option<PersonId>,
-    new_name: Option<&str>,
+    draft: Option<&DraftPersonRaw>,
     label: &str,
 ) -> Result<PersonRef, String> {
-    match (existing, new_name) {
+    match (existing, draft) {
         (Some(id), None) => Ok(PersonRef::Existing(id)),
-        (None, Some(raw)) => {
-            let name = raw.trim();
-            if name.is_empty() {
-                return Err(format!("请填写{label}姓名，或改选已有人物"));
-            }
-            Ok(PersonRef::New(PersonInput {
-                name: name.to_owned(),
-                aliases: Vec::new(),
-                gender: Gender::Unknown,
-                life_status: LifeStatus::Unknown,
-                birth_date: None,
-                death_date: None,
-                notes: String::new(),
-            }))
-        }
+        (None, Some(raw)) => Ok(PersonRef::New(draft_person_input(raw, label)?)),
         (Some(_), Some(_)) => Err(format!("{label}同时指定了已有人物和新人物，请只保留一种")),
         (None, None) => Err(format!("请选择或新建{label}")),
     }
+}
+
+fn draft_person_input(raw: &DraftPersonRaw, label: &str) -> Result<PersonInput, String> {
+    let name = raw.name.trim();
+    if name.is_empty() {
+        return Err(format!("请填写{label}姓名，或改选已有人物"));
+    }
+    let birth = parse_optional_date(&raw.birth, &format!("{label}出生日期"))?;
+    let death = parse_optional_date(&raw.death, &format!("{label}去世日期"))?;
+    Ok(PersonInput {
+        name: name.to_owned(),
+        aliases: split_aliases(&raw.aliases),
+        gender: raw.gender,
+        life_status: raw.life_status,
+        birth_date: birth,
+        death_date: death,
+        notes: raw.notes.trim().to_owned(),
+    })
 }
 
 fn parse_optional_date(raw: &str, label: &str) -> Result<Option<PartialDate>, String> {
@@ -147,19 +151,46 @@ impl PersonForm {
     }
 }
 
+impl DraftPersonForm {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<RelGraphApp>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("新人物姓名（必填）"));
+        let aliases = cx.new(|cx| InputState::new(window, cx).placeholder("别名，多个用逗号分隔（可选）"));
+        let birth =
+            cx.new(|cx| InputState::new(window, cx).placeholder("出生日期，如 1965 或 1965-06（可选）"));
+        let death = cx.new(|cx| InputState::new(window, cx).placeholder("去世日期，如 2020-03（可选）"));
+        let notes = cx.new(|cx| InputState::new(window, cx).placeholder("备注（可选）"));
+        Self {
+            name,
+            aliases,
+            gender: Gender::Unknown,
+            life_status: LifeStatus::Unknown,
+            birth,
+            death,
+            notes,
+            optional_open: false,
+        }
+    }
+
+    pub(super) fn read_raw(&self, cx: &App) -> DraftPersonRaw {
+        DraftPersonRaw {
+            name: self.name.read(cx).value().to_string(),
+            aliases: self.aliases.read(cx).value().to_string(),
+            gender: self.gender,
+            life_status: self.life_status,
+            birth: self.birth.read(cx).value().to_string(),
+            death: self.death.read(cx).value().to_string(),
+            notes: self.notes.read(cx).value().to_string(),
+        }
+    }
+}
+
 impl ParentForm {
     pub(super) fn read_raw(&self, cx: &App) -> ParentRaw {
         ParentRaw {
             parent: self.parent,
             child: self.child,
-            new_parent: self
-                .new_parent
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
-            new_child: self
-                .new_child
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
+            new_parent: self.new_parent.as_ref().map(|draft| draft.read_raw(cx)),
+            new_child: self.new_child.as_ref().map(|draft| draft.read_raw(cx)),
             nature: self.nature,
             note: self.note.read(cx).value().to_string(),
         }
@@ -171,14 +202,8 @@ impl PartnerForm {
         PartnerRaw {
             a: self.a,
             b: self.b,
-            new_a: self
-                .new_a
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
-            new_b: self
-                .new_b
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
+            new_a: self.new_a.as_ref().map(|draft| draft.read_raw(cx)),
+            new_b: self.new_b.as_ref().map(|draft| draft.read_raw(cx)),
             nature: self.nature,
             status: self.status,
             start: self.start.read(cx).value().to_string(),
@@ -193,14 +218,8 @@ impl RelationForm {
         RelationRaw {
             from: self.from,
             to: self.to,
-            new_from: self
-                .new_from
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
-            new_to: self
-                .new_to
-                .as_ref()
-                .map(|input| input.read(cx).value().to_string()),
+            new_from: self.new_from.as_ref().map(|draft| draft.read_raw(cx)),
+            new_to: self.new_to.as_ref().map(|draft| draft.read_raw(cx)),
             category: self.category,
             label: self.label.read(cx).value().to_string(),
             direction: self.direction,
@@ -1054,81 +1073,106 @@ impl RelGraphApp {
     /// an inline new-person name. The person is only written when the whole
     /// form is submitted, so cancelling leaves the library untouched.
     pub(super) fn activate_draft(&mut self, field: PersonField, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.form.as_ref() else {
+        let Some(form) = self.form.as_ref().filter(|form| form.is_new()) else {
+            if self.form.is_some() {
+                self.error_toast("编辑已有关系时不能替换为新人物");
+                cx.notify();
+            }
             return;
         };
-        if !form.is_new() {
-            self.error_toast("编辑已有关系时不能替换为新人物");
-            cx.notify();
-            return;
-        }
-        let existing = match (form, field) {
-            (FormState::Parent(form), PersonField::ParentParent) => form.new_parent.clone(),
-            (FormState::Parent(form), PersonField::ParentChild) => form.new_child.clone(),
-            (FormState::Partner(form), PersonField::PartnerA) => form.new_a.clone(),
-            (FormState::Partner(form), PersonField::PartnerB) => form.new_b.clone(),
-            (FormState::Relation(form), PersonField::RelationFrom) => form.new_from.clone(),
-            (FormState::Relation(form), PersonField::RelationTo) => form.new_to.clone(),
+        let existing_name = match (form, field) {
+            (FormState::Parent(form), PersonField::ParentParent) => {
+                form.new_parent.as_ref().map(|draft| draft.name.clone())
+            }
+            (FormState::Parent(form), PersonField::ParentChild) => {
+                form.new_child.as_ref().map(|draft| draft.name.clone())
+            }
+            (FormState::Partner(form), PersonField::PartnerA) => {
+                form.new_a.as_ref().map(|draft| draft.name.clone())
+            }
+            (FormState::Partner(form), PersonField::PartnerB) => {
+                form.new_b.as_ref().map(|draft| draft.name.clone())
+            }
+            (FormState::Relation(form), PersonField::RelationFrom) => {
+                form.new_from.as_ref().map(|draft| draft.name.clone())
+            }
+            (FormState::Relation(form), PersonField::RelationTo) => {
+                form.new_to.as_ref().map(|draft| draft.name.clone())
+            }
             _ => return,
         };
-        let draft = match existing {
-            Some(input) => input,
+        let name = match existing_name {
+            Some(name) => name,
             None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("新人物姓名（必填）"));
+                let draft = DraftPersonForm::new(window, cx);
+                let name = draft.name.clone();
                 let Some(form) = self.form.as_mut() else {
                     return;
                 };
                 match (form, field) {
                     (FormState::Parent(form), PersonField::ParentParent) => {
                         form.parent = None;
-                        form.new_parent = Some(input.clone());
+                        form.new_parent = Some(draft);
                         if form.initial.new_parent.is_none() {
-                            form.initial.new_parent = Some(String::new());
+                            form.initial.new_parent = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Parent(form), PersonField::ParentChild) => {
                         form.child = None;
-                        form.new_child = Some(input.clone());
+                        form.new_child = Some(draft);
                         if form.initial.new_child.is_none() {
-                            form.initial.new_child = Some(String::new());
+                            form.initial.new_child = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Partner(form), PersonField::PartnerA) => {
                         form.a = None;
-                        form.new_a = Some(input.clone());
+                        form.new_a = Some(draft);
                         if form.initial.new_a.is_none() {
-                            form.initial.new_a = Some(String::new());
+                            form.initial.new_a = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Partner(form), PersonField::PartnerB) => {
                         form.b = None;
-                        form.new_b = Some(input.clone());
+                        form.new_b = Some(draft);
                         if form.initial.new_b.is_none() {
-                            form.initial.new_b = Some(String::new());
+                            form.initial.new_b = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Relation(form), PersonField::RelationFrom) => {
                         form.from = None;
-                        form.new_from = Some(input.clone());
+                        form.new_from = Some(draft);
                         if form.initial.new_from.is_none() {
-                            form.initial.new_from = Some(String::new());
+                            form.initial.new_from = Some(DraftPersonRaw::empty());
                         }
                     }
                     (FormState::Relation(form), PersonField::RelationTo) => {
                         form.to = None;
-                        form.new_to = Some(input.clone());
+                        form.new_to = Some(draft);
                         if form.initial.new_to.is_none() {
-                            form.initial.new_to = Some(String::new());
+                            form.initial.new_to = Some(DraftPersonRaw::empty());
                         }
                     }
                     _ => return,
                 }
-                input
+                name
             }
         };
         self.form_error = None;
-        draft.update(cx, |input, cx| input.focus(window, cx));
+        name.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    pub(super) fn draft_for_field_mut(&mut self, field: PersonField) -> Option<&mut DraftPersonForm> {
+        let form = self.form.as_mut()?;
+        match (form, field) {
+            (FormState::Parent(form), PersonField::ParentParent) => form.new_parent.as_mut(),
+            (FormState::Parent(form), PersonField::ParentChild) => form.new_child.as_mut(),
+            (FormState::Partner(form), PersonField::PartnerA) => form.new_a.as_mut(),
+            (FormState::Partner(form), PersonField::PartnerB) => form.new_b.as_mut(),
+            (FormState::Relation(form), PersonField::RelationFrom) => form.new_from.as_mut(),
+            (FormState::Relation(form), PersonField::RelationTo) => form.new_to.as_mut(),
+            _ => None,
+        }
     }
 
     pub(super) fn picker_start_new(
@@ -1241,8 +1285,8 @@ impl RelGraphApp {
             return Err("没有可保存的亲子关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let parent = endpoint_person(raw.parent, raw.new_parent.as_deref(), "父母")?;
-        let child = endpoint_person(raw.child, raw.new_child.as_deref(), "子女")?;
+        let parent = endpoint_person(raw.parent, raw.new_parent.as_ref(), "父母")?;
+        let child = endpoint_person(raw.child, raw.new_child.as_ref(), "子女")?;
         if let (PersonRef::Existing(parent), PersonRef::Existing(child)) = (&parent, &child)
             && parent == child
         {
@@ -1303,8 +1347,8 @@ impl RelGraphApp {
             return Err("没有可保存的伴侣关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let a = endpoint_person(raw.a, raw.new_a.as_deref(), "第一位伴侣")?;
-        let b = endpoint_person(raw.b, raw.new_b.as_deref(), "第二位伴侣")?;
+        let a = endpoint_person(raw.a, raw.new_a.as_ref(), "第一位伴侣")?;
+        let b = endpoint_person(raw.b, raw.new_b.as_ref(), "第二位伴侣")?;
         if let (PersonRef::Existing(a), PersonRef::Existing(b)) = (&a, &b)
             && a == b
         {
@@ -1377,8 +1421,8 @@ impl RelGraphApp {
             return Err("没有可保存的人际关系表单".to_owned());
         };
         let raw = form.read_raw(cx);
-        let from = endpoint_person(raw.from, raw.new_from.as_deref(), "关系起点")?;
-        let to = endpoint_person(raw.to, raw.new_to.as_deref(), "关系终点")?;
+        let from = endpoint_person(raw.from, raw.new_from.as_ref(), "关系起点")?;
+        let to = endpoint_person(raw.to, raw.new_to.as_ref(), "关系终点")?;
         if let (PersonRef::Existing(from), PersonRef::Existing(to)) = (&from, &to)
             && from == to
         {

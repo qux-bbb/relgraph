@@ -709,7 +709,15 @@ mod tests {
                 id: 3,
                 command: Command::CreateRelationship {
                     relationship: NewRelationship::Parent {
-                        parent: PersonRef::New(person("新父亲")),
+                        parent: PersonRef::New(PersonInput {
+                            name: "新父亲".into(),
+                            aliases: vec!["老爸".into()],
+                            gender: Gender::Male,
+                            life_status: LifeStatus::Deceased,
+                            birth_date: Some("1950-02".parse().unwrap()),
+                            death_date: Some("2020-11-03".parse().unwrap()),
+                            notes: "由关系表单填入的可选资料".into(),
+                        }),
                         child: PersonRef::Existing(child),
                         nature: ParentNature::Biological,
                         note: "由加关系时创建".into(),
@@ -727,7 +735,20 @@ mod tests {
                 let fact = outcome.library.parent_facts.values().next().unwrap();
                 assert_eq!(fact.child, child);
                 assert_ne!(fact.parent, child);
-                assert_eq!(outcome.library.people[&fact.parent].name, "新父亲");
+                let father = &outcome.library.people[&fact.parent];
+                assert_eq!(father.name, "新父亲");
+                assert_eq!(father.gender, Gender::Male);
+                assert_eq!(father.life_status, LifeStatus::Deceased);
+                assert_eq!(
+                    father.birth_date.map(|date| date.to_string()).as_deref(),
+                    Some("1950-02")
+                );
+                assert_eq!(
+                    father.death_date.map(|date| date.to_string()).as_deref(),
+                    Some("2020-11-03")
+                );
+                assert_eq!(father.aliases, vec!["老爸"]);
+                assert_eq!(father.notes, "由关系表单填入的可选资料");
             }
             other => panic!("combined creation failed: {other:?}"),
         }
@@ -773,5 +794,22 @@ mod tests {
         assert_eq!(reopened.people.len(), 2);
         assert_eq!(reopened.parent_facts.len(), 1);
         assert!(reopened.people.values().all(|person| person.name != "不应落库"));
+        let father = reopened
+            .people
+            .values()
+            .find(|person| person.name == "新父亲")
+            .unwrap();
+        assert_eq!(father.gender, Gender::Male);
+        assert_eq!(father.life_status, LifeStatus::Deceased);
+        assert_eq!(
+            father.birth_date.map(|date| date.to_string()).as_deref(),
+            Some("1950-02")
+        );
+        assert_eq!(
+            father.death_date.map(|date| date.to_string()).as_deref(),
+            Some("2020-11-03")
+        );
+        assert_eq!(father.aliases, vec!["老爸"]);
+        assert_eq!(father.notes, "由关系表单填入的可选资料");
     }
 }

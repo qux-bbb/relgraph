@@ -2842,12 +2842,12 @@ impl RelGraphApp {
         label: &'static str,
         field: PersonField,
         person_id: Option<PersonId>,
-        draft: Option<&Entity<InputState>>,
+        draft: Option<&DraftPersonForm>,
         library: &Library,
         cx: &mut Context<Self>,
     ) -> Div {
         match draft {
-            Some(input) => self.draft_person_field(label, field, input, cx),
+            Some(draft) => self.draft_person_field(label, field, draft, cx),
             None => self.picker_field(label, person_id, field, library, cx),
         }
     }
@@ -2856,9 +2856,125 @@ impl RelGraphApp {
         &self,
         label: &'static str,
         field: PersonField,
-        input: &Entity<InputState>,
+        draft: &DraftPersonForm,
         cx: &mut Context<Self>,
     ) -> Div {
+        let gender_chips: Vec<AnyElement> = relgraph_core::Gender::ALL
+            .iter()
+            .map(|value| {
+                let value = *value;
+                div()
+                    .id(SharedString::from(format!(
+                        "draft-gender-wrap-{field:?}-{}",
+                        value.as_str()
+                    )))
+                    .debug_selector(move || format!("hit-draft-gender-{field:?}-{}", value.as_str()))
+                    .child(choice_chip(
+                        SharedString::from(format!("draft-gender-{field:?}-{}", value.as_str())),
+                        value.label_zh(),
+                        draft.gender == value,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if let Some(draft) = this.draft_for_field_mut(field) {
+                                draft.gender = value;
+                            }
+                            this.form_error = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let life_chips: Vec<AnyElement> = relgraph_core::LifeStatus::ALL
+            .iter()
+            .map(|value| {
+                let value = *value;
+                div()
+                    .id(SharedString::from(format!(
+                        "draft-life-wrap-{field:?}-{}",
+                        value.as_str()
+                    )))
+                    .debug_selector(move || format!("hit-draft-life-{field:?}-{}", value.as_str()))
+                    .child(choice_chip(
+                        SharedString::from(format!("draft-life-{field:?}-{}", value.as_str())),
+                        value.label_zh(),
+                        draft.life_status == value,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if let Some(draft) = this.draft_for_field_mut(field) {
+                                draft.life_status = value;
+                            }
+                            this.form_error = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let optional_open = draft.optional_open;
+        let optional_fields = div()
+            .id(SharedString::from(format!("draft-optional-{field:?}")))
+            .debug_selector(|| format!("draft-optional-{field:?}"))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .p(px(8.))
+            .rounded(px(9.))
+            .bg(rgb(theme::CARD))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SOFT))
+            .child(txt(
+                "可选资料 · 留空保持未知或未填写，保存后仍可修改",
+                10.,
+                theme::INK_SOFT,
+                FontWeight::NORMAL,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("性别", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(div().flex().flex_wrap().gap(px(4.)).children(gender_chips)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("生命状态", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(div().flex().flex_wrap().gap(px(4.)).children(life_chips)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("出生日期（可选）", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(Input::new(&draft.birth).w_full().cleanable(true)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("去世日期（可选）", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(Input::new(&draft.death).w_full().cleanable(true)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("别名（可选）", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(Input::new(&draft.aliases).w_full().cleanable(true)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(txt("备注（可选）", 10.5, theme::MUTED, FontWeight::SEMIBOLD))
+                    .child(Input::new(&draft.notes).w_full().cleanable(true)),
+            );
         form_field(
             label,
             div()
@@ -2891,7 +3007,7 @@ impl RelGraphApp {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .child(Input::new(input).w_full().cleanable(true)),
+                                .child(Input::new(&draft.name).w_full().cleanable(true)),
                         )
                         .child(
                             outline_button(
@@ -2907,12 +3023,38 @@ impl RelGraphApp {
                             )),
                         ),
                 )
-                .child(txt(
-                    "填写姓名即可，新人物会随这条关系一起保存；其他资料可在保存后补充。",
-                    10.5,
-                    theme::INK_SOFT,
-                    FontWeight::NORMAL,
-                )),
+                .child(
+                    div()
+                        .id(SharedString::from(format!("draft-more-{field:?}")))
+                        .debug_selector(move || format!("hit-draft-more-{field:?}"))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .child(txt(
+                            if optional_open {
+                                "补充资料（可选）"
+                            } else {
+                                "＋ 补充资料：性别、出生日期等"
+                            },
+                            11.,
+                            theme::PRIMARY_STRONG,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .child(txt(
+                            if optional_open { "收起 ▴" } else { "展开 ▾" },
+                            11.,
+                            theme::PRIMARY_STRONG,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if let Some(draft) = this.draft_for_field_mut(field) {
+                                draft.optional_open = !draft.optional_open;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(optional_open, |this| this.child(optional_fields)),
         )
     }
 

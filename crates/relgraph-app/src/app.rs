@@ -250,11 +250,50 @@ pub(super) struct PersonForm {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+pub(super) struct DraftPersonRaw {
+    pub name: String,
+    pub aliases: String,
+    pub gender: relgraph_core::Gender,
+    pub life_status: relgraph_core::LifeStatus,
+    pub birth: String,
+    pub death: String,
+    pub notes: String,
+}
+
+impl DraftPersonRaw {
+    pub(super) fn empty() -> Self {
+        Self {
+            name: String::new(),
+            aliases: String::new(),
+            gender: relgraph_core::Gender::Unknown,
+            life_status: relgraph_core::LifeStatus::Unknown,
+            birth: String::new(),
+            death: String::new(),
+            notes: String::new(),
+        }
+    }
+}
+
+/// The editable draft of a person created together with a relationship.
+/// Only the name is mandatory; the optional fields follow the normal person
+/// form and are written atomically with the relationship.
+pub(super) struct DraftPersonForm {
+    pub name: Entity<InputState>,
+    pub aliases: Entity<InputState>,
+    pub gender: relgraph_core::Gender,
+    pub life_status: relgraph_core::LifeStatus,
+    pub birth: Entity<InputState>,
+    pub death: Entity<InputState>,
+    pub notes: Entity<InputState>,
+    pub optional_open: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ParentRaw {
     pub parent: Option<PersonId>,
     pub child: Option<PersonId>,
-    pub new_parent: Option<String>,
-    pub new_child: Option<String>,
+    pub new_parent: Option<DraftPersonRaw>,
+    pub new_child: Option<DraftPersonRaw>,
     pub nature: ParentNature,
     pub note: String,
 }
@@ -263,8 +302,8 @@ pub(super) struct ParentForm {
     pub edit: Option<FactId>,
     pub parent: Option<PersonId>,
     pub child: Option<PersonId>,
-    pub new_parent: Option<Entity<InputState>>,
-    pub new_child: Option<Entity<InputState>>,
+    pub new_parent: Option<DraftPersonForm>,
+    pub new_child: Option<DraftPersonForm>,
     pub nature: ParentNature,
     pub note: Entity<InputState>,
     pub initial: ParentRaw,
@@ -274,8 +313,8 @@ pub(super) struct ParentForm {
 pub(super) struct PartnerRaw {
     pub a: Option<PersonId>,
     pub b: Option<PersonId>,
-    pub new_a: Option<String>,
-    pub new_b: Option<String>,
+    pub new_a: Option<DraftPersonRaw>,
+    pub new_b: Option<DraftPersonRaw>,
     pub nature: PartnerNature,
     pub status: PartnerStatus,
     pub start: String,
@@ -287,8 +326,8 @@ pub(super) struct PartnerForm {
     pub edit: Option<FactId>,
     pub a: Option<PersonId>,
     pub b: Option<PersonId>,
-    pub new_a: Option<Entity<InputState>>,
-    pub new_b: Option<Entity<InputState>>,
+    pub new_a: Option<DraftPersonForm>,
+    pub new_b: Option<DraftPersonForm>,
     pub nature: PartnerNature,
     pub status: PartnerStatus,
     pub start: Entity<InputState>,
@@ -301,8 +340,8 @@ pub(super) struct PartnerForm {
 pub(super) struct RelationRaw {
     pub from: Option<PersonId>,
     pub to: Option<PersonId>,
-    pub new_from: Option<String>,
-    pub new_to: Option<String>,
+    pub new_from: Option<DraftPersonRaw>,
+    pub new_to: Option<DraftPersonRaw>,
     pub category: RelationCategory,
     pub label: String,
     pub direction: RelationDirection,
@@ -315,8 +354,8 @@ pub(super) struct RelationForm {
     pub edit: Option<FactId>,
     pub from: Option<PersonId>,
     pub to: Option<PersonId>,
-    pub new_from: Option<Entity<InputState>>,
-    pub new_to: Option<Entity<InputState>>,
+    pub new_from: Option<DraftPersonForm>,
+    pub new_to: Option<DraftPersonForm>,
     pub category: RelationCategory,
     pub label: Entity<InputState>,
     pub direction: RelationDirection,
