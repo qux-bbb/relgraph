@@ -81,6 +81,7 @@ RelGraph-0.1.0\relgraph.exe
 
 ## 更多文档
 
+- [原始需求](docs/ORIGINAL_REQUIREMENTS.md)：项目最初的出发点与原文记录
 - [详细功能与行为说明](docs/FEATURES.md)：字段、布局规则、资料库格式、备份与限制
 - [开发、构建与发布](docs/DEVELOPMENT.md)：技术架构、源码构建、安装包 / 便携版制作
 - [验证记录与验收边界](docs/VERIFICATION.md)：自动化测试覆盖、真实桌面与安装包验证、待复核项
