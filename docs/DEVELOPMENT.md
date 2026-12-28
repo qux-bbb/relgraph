@@ -91,6 +91,7 @@ cargo build -p relgraph-app
 
 - 示例源资产：`crates/relgraph-app/assets/sample.relgraph.json`。重新生成命令：
   `cargo run -p relgraph-core --example make_sample -- crates/relgraph-app/assets/sample.relgraph.json`
+- 当前版本的真实界面截图保存在 `docs/screenshots/`（`family-tree.png`、`relationship-network.png`、`person-quick-add.png`、`quick-add-relation.png`），是从隔离临时用户配置下运行的发布版中打开的「示例 · 张氏一家」截取；截图只含示例虚构数据，裁去了系统标题栏与底部状态栏。
 - 界面原型：`docs/prototype/relgraph-prototype.png` 和 `docs/prototype/index.html`。原型是设计与信息结构的静态展示，不是实际应用窗口截图；桌面程序由 Rust + GPUI 实时绘制并沿用同一套视觉语言。
 
 ## 质量检查

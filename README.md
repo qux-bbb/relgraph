@@ -6,6 +6,18 @@ RelGraph 是一款面向 Windows 的本地单机人物与关系图谱工具。�
 
 当前版本：`0.1.0`
 
+## 效果预览
+
+> 以下截图来自当前版本的真实运行窗口，只使用内置示例资料库「示例 · 张氏一家」的虚构数据。
+
+| 家族树 | 关系网 |
+| :---: | :---: |
+| [![家族树：父母在上、子女在下，亲子关系用整齐分支线连接](docs/screenshots/family-tree.png)](docs/screenshots/family-tree.png) | [![关系网：家庭团簇紧凑布局，显示完整姓名](docs/screenshots/relationship-network.png)](docs/screenshots/relationship-network.png) |
+| 家族树：父母在上、子女在下，亲子关系用整齐的分支线连接 | 关系网：家庭团簇紧凑布局，总览显示完整姓名 |
+| **人物详情与快捷添加** | **加关系时直接新建人物** |
+| [![选中人物后显示快捷关系卡片，相关关系高亮](docs/screenshots/person-quick-add.png)](docs/screenshots/person-quick-add.png) | [![新增伴侣关系时直接输入新人物姓名，并可展开补充资料](docs/screenshots/quick-add-relation.png)](docs/screenshots/quick-add-relation.png) |
+| 选中人物后显示「父母 / 伴侣 / 子女」快捷入口，相关关系高亮 | 加关系时可直接新建人物，并展开填写可选补充资料 |
+
 ## 功能概览
 
 - **人物与关系**：记录姓名、别名、性别、生命状态、日期和备注；支持亲子、伴侣以及朋友、同事等其他关系。兄弟姐妹根据共同父母自动推导。
